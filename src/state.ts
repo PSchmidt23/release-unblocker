@@ -1,7 +1,8 @@
 import { isTerminal, type IncidentState } from "./types.js";
 
 /**
- * RECEIVED -> CLASSIFIED -> AGENT_RUNNING -> GATES -> outcome.
+ * RECEIVED -> CLASSIFIED -> AGENT_RUNNING -> WAITING_FOR_CI -> GATES -> outcome.
+ * Mock runs skip WAITING_FOR_CI: their CI result is already known.
  * GATES may return to AGENT_RUNNING once, when the only failures are size
  * limits and we ask the same agent for a smaller diff.
  * FAILED is reachable from every non-terminal state.
@@ -9,7 +10,8 @@ import { isTerminal, type IncidentState } from "./types.js";
 const NEXT: Record<IncidentState, readonly IncidentState[]> = {
   RECEIVED: ["CLASSIFIED"],
   CLASSIFIED: ["AGENT_RUNNING", "ESCALATED"],
-  AGENT_RUNNING: ["GATES", "ESCALATED"],
+  AGENT_RUNNING: ["WAITING_FOR_CI", "GATES", "ESCALATED"],
+  WAITING_FOR_CI: ["GATES", "ESCALATED"],
   GATES: ["AUTO_FIXED", "PR_OPEN", "ESCALATED", "AGENT_RUNNING"],
   AUTO_FIXED: [],
   PR_OPEN: [],

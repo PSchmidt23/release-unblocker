@@ -11,7 +11,10 @@ export interface AgentRequest {
   idempotencyKey: string;
   mode: AgentMode;
   repoUrl: string;
+  /** Branch name when one exists. A bare commit SHA is rejected by agent.send. */
   startingRef: string;
+  /** Failing commit. Stored in cloud metadata; not sent as startingRef. */
+  startingSha?: string;
   branchName: string;
   autoCreatePR: boolean;
   workOnCurrentBranch: boolean;

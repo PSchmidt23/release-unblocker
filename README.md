@@ -38,9 +38,9 @@ flowchart TD
 
 State per incident, appended to `audit.jsonl`:
 
-`RECEIVED → CLASSIFIED → AGENT_RUNNING → GATES → AUTO_FIXED | PR_OPEN | ESCALATED | FAILED`
+`RECEIVED → CLASSIFIED → AGENT_RUNNING → WAITING_FOR_CI → GATES → AUTO_FIXED | PR_OPEN | ESCALATED | FAILED`
 
-`GATES` may return to `AGENT_RUNNING` once, when the only failures are the line or file limits. A diagnosis (`escalate_human`) goes `AGENT_RUNNING → ESCALATED` and does not promote anything. `FAILED` is reachable from every non-terminal state.
+Mock runs skip `WAITING_FOR_CI`: the scripted agent already knows its CI result. Live runs enter it after the agent finishes and stay there while the fix commit's checks are still pending. `GATES` may return to `AGENT_RUNNING` once, when the only failures are the line or file limits. A diagnosis (`escalate_human`) goes `AGENT_RUNNING → ESCALATED` and does not promote anything. `FAILED` is reachable from every non-terminal state.
 
 ## The seam
 
@@ -49,13 +49,14 @@ State per incident, appended to `audit.jsonl`:
 | Webhook ingestion and signature checks | Reproducing the failure on a VM |
 | Idempotency (delivery id, workflow run id, finding id) | Adding a regression test only if none fails |
 | Classification and the policy decision | The minimal code change |
-| GitHub reads: jobs, logs, compare, check status | Re-running lint, typecheck, and test |
+| GitHub reads: jobs, logs, compare, check runs, combined status | Re-running lint, typecheck, and test |
+| Opening or retargeting the fix PR (base = the incident branch) | Pushing the fix branch. It does not choose the PR base |
 | Gate evaluation and the audit log | |
 | The optional Grok summary | |
 
 `src/agent.ts` is the only file that creates or resumes a cloud agent. `src/doctor.ts` imports `@cursor/sdk` only to call `Cursor.me` (an authenticated account read) and never calls `Agent.create`. Everything else talks to `runReleaseAgent()`. Escalated incidents launch `mode: "plan"` with `autoCreatePR: false` and a prompt that forbids edits. Cloud agents cannot drop write tools: `tools` and `disallowedTools` are local-only and throw `ConfigurationError` when combined with `cloud`. Plan mode is the supported non-writing conversation mode.
 
-The promotion diff is the agent's commit range (`starting SHA...branch`), not the whole feature branch. A 500-line branch with an 8-line fix should still pass the 80-line gate.
+An in-place fix (`auto_fix_branch`) is scored on `starting SHA...branch`, not the whole feature branch. A 500-line branch with an 8-line fix should still pass the 80-line gate. A fix PR (`open_fix_pr`) is scored on `incident branch...agent branch`. That is the same commit range when the agent started from the failing branch, and it is not the diff against `main`. The failing SHA is kept on the audit record and in cloud agent metadata either way. The cloud agent is started from the branch name, not the SHA: `agent.send` rejects a bare commit SHA as `startingRef` (`[validation_error] [invalid_argument]` — create succeeds, send fails).
 
 ## Scenarios
 
@@ -99,7 +100,8 @@ Differences from a short sketch of that API:
 - `getUsage()` returns `{ usage, cost?, runs }`. Cost is integer cents (`chargedCents`, `rawCostCents`) and can be absent until billing settles. It is not a single dollar figure.
 - `run.stream()` includes a `summary` event in addition to assistant, thinking, tool_call, status, and usage. Tool arguments are not a stable schema; the audit log stores tool name and status only.
 - `tools`, `disallowedTools`, and `systemPrompt` are local agents only. Passing them with `cloud` throws `ConfigurationError`. Diagnosis uses `mode: "plan"`.
-- `Run.git.branches[]` carries `{ repoUrl, branch?, prUrl? }`. There is no commit SHA on the run. Gates compare the webhook's `head_sha` with the branch the run reports.
+- `Run.git.branches[]` carries `{ repoUrl, branch?, prUrl? }`. There is no commit SHA on the run. In-place gates compare the webhook's `head_sha` with the branch the run reports. Fix-PR gates compare the incident branch with the agent branch.
+- `CloudAgentOptions` has `autoCreatePR`, `workOnCurrentBranch`, and `repos[].prUrl`. It has no pull-request base or target branch. `autoCreatePR` opens against the repository default branch. This service leaves `autoCreatePR` false and opens or retargets the pull through the GitHub API so the base is the incident branch (`ci-fail-test` for scenario B, not `main`).
 
 `src/agent.ts` returns `AgentOptions` from `buildAgentCreateOptions`, so a wrong field fails `tsc`.
 
@@ -172,9 +174,10 @@ npm run demo -- --scenario A
 What real mode still does with those keys:
 
 1. `workflow_run` payloads without an `evidence` block: the server reads failed jobs and log snippets from the Actions API.
-2. The agent is created with `cloud.repos: [{ url, startingRef: head_sha }]`. `auto_fix_branch` sets `workOnCurrentBranch: true`. `open_fix_pr` sets `autoCreatePR: true`.
-3. After `run.wait()`, gates compare `head_sha...branch` and poll commit status (`CI_POLL_ATTEMPTS`, default 3).
-4. On a passing `open_fix_pr`, the summary is patched onto the PR body. A mock PR url is never patched.
+2. The agent is created with `cloud.repos: [{ url, startingRef: head_branch }]`. The failing SHA is stored on the audit record (`CLASSIFIED` / `AGENT_RUNNING`) and in `cloud.metadata.sha`. `auto_fix_branch` sets `workOnCurrentBranch: true`. `open_fix_pr` leaves `autoCreatePR` false. `@cursor/sdk` 1.5.0 cannot name a PR base, and `autoCreatePR` targets the default branch, which made scenario B's PR show a two-line diff against `main` instead of the fix against `ci-fail-test`.
+3. After `run.wait()`, for `open_fix_pr`, the service opens a pull request (or retargets one the agent already opened) with `base` = the incident branch and `head` = the agent branch. The same GitHub token used for reads needs pull-request write.
+4. The incident moves to `WAITING_FOR_CI` and polls the fix commit's check runs and combined status until CI is not pending (`CI_WAIT_INTERVAL_MS` default 10 seconds, `CI_WAIT_TIMEOUT_MS` default 5 minutes). Each pending sample is an audit event, so the dashboard stream shows the wait. On timeout, `ci_green` fails with `CI did not finish within Ns`. Gates then compare the agent branch to the incident branch, or `head_sha...branch` when the agent committed in place.
+5. On a passing `open_fix_pr`, the summary is patched onto the PR body. A mock PR url is never patched.
 
 Post the raw finding, or the envelope in `fixtures/scenario-c.json`:
 
@@ -190,7 +193,7 @@ curl -s -X POST http://127.0.0.1:8787/webhook?wait=1 \
 
 All of them live in `src/gates.ts`. Limits live in `src/gates.config.ts`.
 
-- CI on the agent commit is `success`. `pending` does not pass.
+- CI on the agent commit is `success`. The service waits, up to `CI_WAIT_TIMEOUT_MS`, while it is `pending`. A timeout fails with `CI did not finish within Ns`. `pending` does not pass.
 - Changed lines (`additions + deletions`) ≤ 80.
 - Files ≤ 4.
 - No file under a protected prefix.
@@ -204,7 +207,7 @@ Only a pure size failure is sent back through `Agent.resume`. A protected-path e
 | --- | --- | --- |
 | `CURSOR_API_KEY` | Live mode | Cursor user or service-account key. Team Admin keys are not supported by the SDK. |
 | `CURSOR_MODEL` | No | Default `composer-2.5`. |
-| `GITHUB_TOKEN` | Real gates and log fetch | Actions jobs, logs, compare, commit status, PR body. |
+| `GITHUB_TOKEN` | Real gates, log fetch, and fix PRs | Actions jobs, logs, compare, check runs, combined status, PR create/retarget, PR body. Pull-request write is required for `open_fix_pr`. |
 | `GITHUB_WEBHOOK_SECRET` | No | When set, `POST /webhook` requires `X-Hub-Signature-256`. |
 | `XAI_API_KEY` | No | Grok summary. Unset → template. |
 | `XAI_MODEL` | No | Default `grok-4.7`. |
@@ -212,7 +215,9 @@ Only a pure size failure is sent back through `Agent.resume`. A protected-path e
 | `AUDIT_PATH` | No | Default `data/audit.jsonl`. |
 | `DEMO_REPO_URL` | No | Default the Northstar repo. Used when a finding omits `repo`. |
 | `DRY_RUN` | No | `1` forces mock even if a Cursor key is present. |
-| `CI_POLL_ATTEMPTS` / `CI_POLL_INTERVAL_MS` | No | Real-mode wait for the agent commit to go green. |
+| `CI_WAIT_INTERVAL_MS` | No | Pause between fix-commit CI polls. Default `10000`. |
+| `CI_WAIT_TIMEOUT_MS` | No | Stop waiting and fail `ci_green` after this many milliseconds. Default `300000` (5 minutes). |
+| `CI_POLL_ATTEMPTS` / `CI_POLL_INTERVAL_MS` | No | Legacy. Used only when the `CI_WAIT_*` names are unset. Timeout becomes attempts × interval. |
 | `MOCK_STREAM_DELAY_MS` | No | Pause between scripted stream events. Tests set this to `0`. |
 
 ## Tests and CI
@@ -234,7 +239,7 @@ These are intentional for a 45-minute walkthrough.
 - **Idempotency in a database.** The dedupe set is rebuilt from the JSONL file in this process. Two replicas would double-launch. A unique key on delivery id, run id, and finding id belongs in a database.
 - **Secrets.** The webhook secret is one shared HMAC. There is no SSO, no RBAC, and no audit of who triggered a live run. Do not put this port on the internet as-is. `HOST` defaults to loopback.
 - **Flaky tests.** A green re-run of a flaky suite would look like a fix. The gates only see the agent's commit status, not whether the same failure reproduced first.
-- **Rate limits.** GitHub job-log and compare calls, and Cursor `Agent.create`, are not retried. `CursorSdkError.isRetryable` is the hook for that. CI polling is a fixed short loop; a slow Actions run escalates as `pending`.
+- **Rate limits.** GitHub job-log and compare calls, and Cursor `Agent.create`, are not retried. `CursorSdkError.isRetryable` is the hook for that. CI polling is bounded (`CI_WAIT_TIMEOUT_MS`, default 5 minutes). A run that is still pending at the deadline escalates with `CI did not finish within Ns`.
 
 ## Small live extensions
 

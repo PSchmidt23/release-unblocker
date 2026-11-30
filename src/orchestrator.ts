@@ -13,7 +13,7 @@ import { IncidentMachine } from "./state.js";
 import { nowIso, type AuditLog } from "./audit.js";
 import { dedupeKeys, IdempotencyStore, newIncidentId } from "./idempotency.js";
 import { agentDetail, findIncident } from "./incidents.js";
-import type { GitHubClient } from "./github.js";
+import type { CiPendingInfo, GitHubClient } from "./github.js";
 import type { EventHub } from "./hub.js";
 import {
   isTerminal,
@@ -141,7 +141,12 @@ export async function runIncident(
       sha: resolved.sha,
     });
 
-    const startingRef = resolved.sha ?? resolved.branch;
+    // Cursor cloud agent.send rejects a bare commit SHA as startingRef
+    // ([validation_error] [invalid_argument]: create succeeds, send fails).
+    // A branch name works. The SHA stays in the audit log and agent metadata
+    // so the verdict is still tied to that commit.
+    const namedBranch = resolved.branch === "unknown" ? undefined : resolved.branch;
+    const startingRef = namedBranch ?? resolved.sha;
     if (!startingRef || startingRef === "unknown") {
       throw new Error("No branch or SHA to start the agent from.");
     }
@@ -156,8 +161,11 @@ export async function runIncident(
       mode,
       repoUrl: resolved.repoUrl,
       startingRef,
+      startingSha: resolved.sha,
       branchName: resolved.branch,
-      autoCreatePR: classification.policy === "open_fix_pr",
+      // @cursor/sdk 1.5.0 has no PR base field. autoCreatePR would open against
+      // the default branch, so the orchestrator opens or retargets the pull.
+      autoCreatePR: false,
       workOnCurrentBranch: classification.policy === "auto_fix_branch",
       category: classification.category,
       mockBehavior: options.mockBehavior,
@@ -175,8 +183,19 @@ export async function runIncident(
       return agent(request, hooks(), options.client);
     };
 
+    const emit = (text: string): void => {
+      append(runtime, {
+        v: 1,
+        ts: nowIso(),
+        incidentId,
+        state: machine.state,
+        type: "agent_event",
+        detail: { kind: "status", text },
+      });
+    };
+
     let attempt = 1;
-    move("AGENT_RUNNING", { attempt, mode, dryRun: options.dryRun });
+    move("AGENT_RUNNING", { attempt, mode, dryRun: options.dryRun, startingRef, sha: resolved.sha });
     let result = await launch(
       attempt,
       writing ? buildFixPrompt(classifyInput, classification) : buildDiagnosisPrompt(classifyInput, classification),
@@ -198,10 +217,26 @@ export async function runIncident(
       return mustView(runtime, incidentId);
     }
 
-    let report = await recordGates(runtime, move, resolved, result, baseRequest.workOnCurrentBranch, attempt);
+    let prError: string | undefined;
+    const align = async (current: AgentResult): Promise<AgentResult> => {
+      if (classification.policy !== "open_fix_pr" || current.source !== "sdk") return current;
+      const aligned = await alignFixPull(runtime, resolved, current, emit);
+      prError = aligned.error;
+      return aligned.result;
+    };
+
+    result = await align(result);
+    let report = await recordGates(runtime, move, incidentId, resolved, result, baseRequest.workOnCurrentBranch, attempt);
     if (!report.passed && canAskForSmallerDiff(report)) {
       attempt = 2;
-      move("AGENT_RUNNING", { attempt, mode, dryRun: options.dryRun, resumeAgentId: result.agentId });
+      move("AGENT_RUNNING", {
+        attempt,
+        mode,
+        dryRun: options.dryRun,
+        resumeAgentId: result.agentId,
+        startingRef,
+        sha: resolved.sha,
+      });
       result = await launch(attempt, buildShrinkPrompt(report), result.agentId);
       if (result.status !== "finished") {
         await close(runtime, move, "FAILED", {
@@ -214,17 +249,22 @@ export async function runIncident(
         });
         return mustView(runtime, incidentId);
       }
-      report = await recordGates(runtime, move, resolved, result, baseRequest.workOnCurrentBranch, attempt);
+      result = await align(result);
+      report = await recordGates(runtime, move, incidentId, resolved, result, baseRequest.workOnCurrentBranch, attempt);
     }
 
+    const reasons = [
+      ...(report.passed ? [] : failedReasons(report)),
+      ...(prError ? [prError] : []),
+    ];
     const promoted =
-      report.passed && classification.policy === "auto_fix_branch"
+      report.passed && !prError && classification.policy === "auto_fix_branch"
         ? "AUTO_FIXED"
-        : report.passed && classification.policy === "open_fix_pr"
+        : report.passed && !prError && classification.policy === "open_fix_pr"
           ? "PR_OPEN"
           : "ESCALATED";
     await close(runtime, move, promoted, {
-      reasons: promoted === "ESCALATED" ? failedReasons(report) : [],
+      reasons: promoted === "ESCALATED" ? reasons : [],
       agent: agentDetail(result, attempt),
       classification,
       resolved,
@@ -249,7 +289,7 @@ async function closeDiagnosis(
   classification: Classification,
   result: AgentResult,
 ): Promise<void> {
-  const input = await loadGateInput(runtime, inbound, result, false);
+  const input = await loadGateInput(runtime, inbound, result, false, { wait: false });
   const reasons = [...classification.reasons];
   if (input.files.length > 0) {
     const report = evaluateGates(input);
@@ -270,15 +310,116 @@ async function closeDiagnosis(
 async function recordGates(
   runtime: Runtime,
   move: (to: IncidentState, detail?: Record<string, unknown>) => void,
+  incidentId: string,
   inbound: InboundIncident,
   result: AgentResult,
   workOnCurrentBranch: boolean,
   attempt: number,
 ): Promise<GateReport> {
-  const input = await loadGateInput(runtime, inbound, result, workOnCurrentBranch);
+  const refs = gateRefs(inbound, result, workOnCurrentBranch);
+  const willWait = result.source !== "mock" && runtime.github.configured && Boolean(refs.base) && Boolean(refs.head);
+  if (willWait) {
+    move("WAITING_FOR_CI", {
+      base: refs.base,
+      head: refs.head,
+      intervalMs: runtime.config.ciWaitIntervalMs,
+      timeoutMs: runtime.config.ciWaitTimeoutMs,
+    });
+  }
+  const input = await loadGateInput(runtime, inbound, result, workOnCurrentBranch, {
+    wait: willWait,
+    onCiPending: (info) => {
+      append(runtime, {
+        v: 1,
+        ts: nowIso(),
+        incidentId,
+        state: "WAITING_FOR_CI",
+        type: "agent_event",
+        detail: {
+          kind: "status",
+          text: `WAITING_FOR_CI ${info.ref} still pending after ${Math.round(info.elapsedMs / 1000)}s`,
+        },
+      });
+    },
+  });
   const report = evaluateGates(input);
-  move("GATES", { gate: report, attempt, agent: agentDetail(result, attempt) });
+  move("GATES", {
+    gate: report,
+    attempt,
+    agent: agentDetail(result, attempt),
+    diffBase: refs.base,
+    diffHead: refs.head,
+  });
   return report;
+}
+
+/**
+ * In-place fixes compare `startingSha...branch` so the rest of a long feature
+ * branch is not scored. A fix PR compares the agent branch to the incident
+ * branch, never to the repository default.
+ */
+export function promotionCompareBase(input: {
+  incidentBranch: string;
+  incidentSha?: string;
+  agentBranch: string;
+  workOnCurrentBranch: boolean;
+}): string | undefined {
+  const inPlace = input.workOnCurrentBranch || input.agentBranch === input.incidentBranch;
+  if (inPlace) return input.incidentSha;
+  if (!input.incidentBranch || input.incidentBranch === "unknown") return input.incidentSha;
+  return input.incidentBranch;
+}
+
+function gateRefs(
+  inbound: InboundIncident,
+  result: AgentResult,
+  workOnCurrentBranch: boolean,
+): { base?: string; head?: string } {
+  const head = result.branch ?? (workOnCurrentBranch ? inbound.branch : undefined);
+  if (!head) return {};
+  return {
+    head,
+    base: promotionCompareBase({
+      incidentBranch: inbound.branch,
+      incidentSha: inbound.sha,
+      agentBranch: head,
+      workOnCurrentBranch,
+    }),
+  };
+}
+
+async function alignFixPull(
+  runtime: Runtime,
+  inbound: InboundIncident,
+  result: AgentResult,
+  emit: (text: string) => void,
+): Promise<{ result: AgentResult; error?: string }> {
+  if (!result.branch || result.branch === inbound.branch) {
+    return { result, error: "Agent did not push a fix branch distinct from the incident branch." };
+  }
+  if (inbound.branch === "unknown") {
+    return { result, error: "Incident branch is unknown, so the fix PR was not opened." };
+  }
+  if (!runtime.github.configured) {
+    return { result, error: "GITHUB_TOKEN is not set, so the fix PR was not opened against the incident branch." };
+  }
+  try {
+    const pull = await runtime.github.ensureFixPull({
+      repoUrl: inbound.repoUrl,
+      base: inbound.branch,
+      head: result.branch,
+      title: inbound.title,
+      body: [
+        `Fix for \`${inbound.branch}\`${inbound.sha ? ` @ \`${inbound.sha}\`` : ""}.`,
+        "Opened by release-unblocker. The base is the failing branch.",
+      ].join("\n\n"),
+      existingPrUrl: result.prUrl,
+    });
+    emit(`PR ${pull.url} base ${pull.base} (${pull.action})`);
+    return { result: { ...result, prUrl: pull.url } };
+  } catch (error) {
+    return { result, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 async function close(
@@ -366,12 +507,13 @@ async function loadGateInput(
   inbound: InboundIncident,
   result: AgentResult,
   workOnCurrentBranch: boolean,
+  options: { wait: boolean; onCiPending?: (info: CiPendingInfo) => void },
 ): Promise<GateInput> {
   if (result.source === "mock") {
     return { ci: result.mockCi ?? "unknown", files: result.mockDiff ?? [] };
   }
-  const branch = result.branch ?? (workOnCurrentBranch ? inbound.branch : undefined);
-  if (!branch || !inbound.sha) {
+  const refs = gateRefs(inbound, result, workOnCurrentBranch);
+  if (!refs.head || !refs.base) {
     return {
       ci: "unknown",
       files: [],
@@ -382,11 +524,14 @@ async function loadGateInput(
     return { ci: "unknown", files: [], note: "GITHUB_TOKEN is not set, so the agent diff was not read." };
   }
   try {
-    return await runtime.github.loadAgentDiff({
+    const diff = await runtime.github.loadAgentDiff({
       repoUrl: inbound.repoUrl,
-      startingSha: inbound.sha,
-      branch,
+      base: refs.base,
+      head: refs.head,
+      wait: options.wait,
+      onCiPending: options.onCiPending,
     });
+    return { ci: diff.ci, files: diff.files, note: diff.note };
   } catch (error) {
     return {
       ci: "unknown",

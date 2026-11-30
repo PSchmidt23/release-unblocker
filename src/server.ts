@@ -8,8 +8,8 @@ import { createApp } from "./app.js";
 const config = loadConfig();
 const audit = new AuditLog(config.auditPath);
 const github = createGitHubClient(config.githubToken, {
-  pollAttempts: config.ciPollAttempts,
-  pollIntervalMs: config.ciPollIntervalMs,
+  ciWaitIntervalMs: config.ciWaitIntervalMs,
+  ciWaitTimeoutMs: config.ciWaitTimeoutMs,
 });
 const runtime = createRuntime(config, github, audit, new EventHub());
 const server = createApp(runtime);

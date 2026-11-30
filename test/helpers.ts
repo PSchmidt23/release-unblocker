@@ -20,7 +20,12 @@ export function tempRuntime(extra: Record<string, string> = {}): Runtime {
   });
   return createRuntime(
     config,
-    createGitHubClient(config.githubToken, { pollAttempts: 1, pollIntervalMs: 0 }),
+    createGitHubClient(config.githubToken, {
+      ciWaitIntervalMs: 0,
+      ciWaitTimeoutMs: 0,
+      sleep: async () => {},
+      now: () => 0,
+    }),
     new AuditLog(config.auditPath),
     new EventHub(),
   );

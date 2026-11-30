@@ -193,7 +193,7 @@ async function checkGitHub(
       check(
         "github",
         "FAIL",
-        `GITHUB_TOKEN is not set. Export a token that can read ${slug}, Actions, and pull requests. Live gates need it; mock mode does not.`,
+        `GITHUB_TOKEN is not set. Export a token that can read ${slug}, Actions, and pull requests, and open a fix PR. Live gates need it; mock mode does not.`,
       ),
     ];
   }
