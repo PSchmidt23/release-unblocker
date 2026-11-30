@@ -38,7 +38,10 @@ export interface CursorBranchTip {
   name: string;
   /** ISO-8601 committer date of the tip, author date when committer is missing. */
   committedAt: string;
-  /** Commits this branch is ahead of `aheadOf`. Zero when the compare failed. */
+  /**
+   * Commits this branch is strictly ahead of `aheadOf` (`status === "ahead"`
+   * and `behind_by === 0`). Zero when the branch is diverged, behind, or missing.
+   */
   aheadBy: number;
 }
 
@@ -59,11 +62,17 @@ export interface GitHubClient {
   updatePullBody(prUrl: string, body: string): Promise<void>;
   /**
    * `cursor/` branches on the repo, each with its tip date and how far it is
-   * ahead of `aheadOf`. A missing ref list is an empty result. Other errors throw.
+   * strictly ahead of `aheadOf`. A missing ref list is an empty result.
+   * A 404 on one branch is skipped. Any other GitHub error throws.
    */
   listCursorBranches(input: { repoUrl: string; aheadOf: string }): Promise<CursorBranchTip[]>;
   /** True when GitHub has the branch. A 404 is false. Other errors throw. */
   branchExists(repoUrl: string, name: string): Promise<boolean>;
+  /**
+   * Fast-forward `branch` to `toRef`. `force: false`, so GitHub refuses when
+   * the branch has moved. Needs contents:write on the token.
+   */
+  promoteBranch(input: { repoUrl: string; branch: string; toRef: string }): Promise<{ sha: string }>;
 }
 
 export interface GitHubOptions {
@@ -296,6 +305,23 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
       }
       return true;
     },
+
+    async promoteBranch({ repoUrl, branch, toRef }) {
+      const repo = requireRepo(repoUrl);
+      const sha = isCommitSha(toRef) ? toRef : await resolveCommitSha(get, repo, toRef);
+      if (!isCommitSha(sha)) {
+        throw new Error(`GitHub did not resolve ${toRef} to a commit.`);
+      }
+      const ref = branch.split("/").map((part) => encodeURIComponent(part)).join("/");
+      const response = await send(`/repos/${repo.owner}/${repo.repo}/git/refs/heads/${ref}`, "PATCH", {
+        sha,
+        force: false,
+      });
+      if (!response.ok) {
+        throw new Error(`GitHub fast-forward ${response.status}${await errorSuffix(response)}`);
+      }
+      return { sha };
+    },
   };
 }
 
@@ -322,20 +348,19 @@ async function readCommitterDate(
   repo: { owner: string; repo: string },
   sha: string,
 ): Promise<string | undefined> {
-  try {
-    const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(sha)}`);
-    if (!response.ok) return undefined;
-    const body = (await response.json()) as {
-      commit?: { committer?: { date?: unknown }; author?: { date?: unknown } };
-    };
-    const committer = body.commit?.committer?.date;
-    const author = body.commit?.author?.date;
-    if (typeof committer === "string" && committer) return committer;
-    if (typeof author === "string" && author) return author;
-    return undefined;
-  } catch {
-    return undefined;
+  const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(sha)}`);
+  if (response.status === 404) return undefined;
+  if (!response.ok) {
+    throw new Error(`GitHub commit ${response.status} for ${sha}${await errorSuffix(response)}`);
   }
+  const body = (await response.json()) as {
+    commit?: { committer?: { date?: unknown }; author?: { date?: unknown } };
+  };
+  const committer = body.commit?.committer?.date;
+  const author = body.commit?.author?.date;
+  if (typeof committer === "string" && committer) return committer;
+  if (typeof author === "string" && author) return author;
+  return undefined;
 }
 
 async function readAheadBy(
@@ -344,15 +369,16 @@ async function readAheadBy(
   base: string,
   head: string,
 ): Promise<number> {
-  try {
-    const path = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
-    const response = await get(path);
-    if (!response.ok) return 0;
-    const body = (await response.json()) as { ahead_by?: unknown };
-    return typeof body.ahead_by === "number" && body.ahead_by > 0 ? body.ahead_by : 0;
-  } catch {
-    return 0;
+  const path = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
+  const response = await get(path);
+  if (response.status === 404) return 0;
+  if (!response.ok) {
+    throw new Error(`GitHub compare ${response.status} for ${base}...${head}${await errorSuffix(response)}`);
   }
+  const body = (await response.json()) as { status?: unknown; ahead_by?: unknown; behind_by?: unknown };
+  // "diverged" can be 2 ahead and 1 behind. That is not a clean fix on the incident branch.
+  if (body.status !== "ahead" || body.behind_by !== 0) return 0;
+  return typeof body.ahead_by === "number" && body.ahead_by > 0 ? body.ahead_by : 0;
 }
 
 function requireRepo(repoUrl: string): { owner: string; repo: string } {

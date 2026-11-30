@@ -286,6 +286,60 @@ describe("cursor branch scan", () => {
     expect(calls.some((call) => call.includes("/git/matching-refs/heads/cursor/"))).toBe(true);
   });
 
+  it("does not treat a diverged branch as ahead", async () => {
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url) => {
+        if (url.includes("/git/matching-refs/heads/cursor/")) {
+          return json([{ ref: "refs/heads/cursor/diverged", object: { type: "commit", sha: TIP } }]);
+        }
+        if (url.endsWith(`/commits/${TIP}`)) {
+          return json({ sha: TIP, commit: { committer: { date: "2099-01-01T00:00:00Z" } } });
+        }
+        if (url.includes("/compare/")) {
+          return json({ status: "diverged", ahead_by: 2, behind_by: 1 });
+        }
+        return json({ message: "missing" }, 404);
+      },
+    });
+    const tips = await github.listCursorBranches({ repoUrl: REPO, aheadOf: "ci-fail-test" });
+    expect(tips).toEqual([{ name: "cursor/diverged", committedAt: "2099-01-01T00:00:00Z", aheadBy: 0 }]);
+  });
+
+  it("throws on a compare error other than 404", async () => {
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url) => {
+        if (url.includes("/git/matching-refs/heads/cursor/")) {
+          return json([{ ref: "refs/heads/cursor/fix-jpy", object: { type: "commit", sha: TIP } }]);
+        }
+        if (url.endsWith(`/commits/${TIP}`)) {
+          return json({ sha: TIP, commit: { committer: { date: "2099-01-01T00:00:00Z" } } });
+        }
+        if (url.includes("/compare/")) return json({ message: "unavailable" }, 503);
+        return json({ message: "missing" }, 404);
+      },
+    });
+    await expect(github.listCursorBranches({ repoUrl: REPO, aheadOf: "ci-fail-test" })).rejects.toThrow(/GitHub compare 503/);
+  });
+
+  it("throws when the commit lookup is forbidden", async () => {
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url) => {
+        if (url.includes("/git/matching-refs/heads/cursor/")) {
+          return json([{ ref: "refs/heads/cursor/fix-jpy", object: { type: "commit", sha: TIP } }]);
+        }
+        if (url.includes("/commits/")) return json({ message: "forbidden" }, 403);
+        return json({ message: "missing" }, 404);
+      },
+    });
+    await expect(github.listCursorBranches({ repoUrl: REPO, aheadOf: "ci-fail-test" })).rejects.toThrow(/GitHub commit 403/);
+  });
+
   it("treats a missing ref list as no cursor branches", async () => {
     const { github } = clockedClient({
       intervalMs: 0,
@@ -309,5 +363,47 @@ describe("cursor branch scan", () => {
     await expect(github.branchExists(REPO, "cursor/../../etc")).resolves.toBe(false);
     expect(calls.some((call) => call.includes(".."))).toBe(false);
     expect(calls.some((call) => call.includes("/branches/cursor%2Ffix-jpy"))).toBe(true);
+  });
+
+  it("fast-forwards with force left off", async () => {
+    const sha = "d".repeat(40);
+    const bodies: unknown[] = [];
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url, init) => {
+        if (url.includes("/commits/cursor%2Ffix-lint-type")) return json({ sha });
+        if (url.includes("/git/refs/heads/ci-fail-lint-type") && init?.method === "PATCH") {
+          bodies.push(JSON.parse(String(init.body)));
+          return json({ ref: "refs/heads/ci-fail-lint-type", object: { sha } });
+        }
+        return json({ message: "missing" }, 404);
+      },
+    });
+    const moved = await github.promoteBranch({
+      repoUrl: REPO,
+      branch: "ci-fail-lint-type",
+      toRef: "cursor/fix-lint-type",
+    });
+    expect(moved.sha).toBe(sha);
+    expect(bodies).toEqual([{ sha, force: false }]);
+  });
+
+  it.each([403, 422])("throws when the fast-forward is refused with %s", async (status) => {
+    const sha = "d".repeat(40);
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url, init) => {
+        if (url.includes("/commits/cursor%2Ffix-lint-type")) return json({ sha });
+        if (init?.method === "PATCH") return json({ message: "refused" }, status);
+        return json({ message: "missing" }, 404);
+      },
+    });
+    await expect(github.promoteBranch({
+      repoUrl: REPO,
+      branch: "ci-fail-lint-type",
+      toRef: "cursor/fix-lint-type",
+    })).rejects.toThrow(new RegExp(`GitHub fast-forward ${status}`));
   });
 });
