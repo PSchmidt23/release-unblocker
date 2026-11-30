@@ -6,6 +6,8 @@ export interface AgentDiff {
   ci: CiConclusion;
   /** Present when the bounded CI wait expires while the commit is still pending. */
   note?: string;
+  /** Commit the diff and the CI wait were both evaluated against. */
+  headSha?: string;
 }
 
 export interface CiPendingInfo {
@@ -24,6 +26,11 @@ export interface FixPullSpec {
   body: string;
   /** When the agent already opened a PR, retarget it instead of creating another. */
   existingPrUrl?: string;
+  /**
+   * Commit the gates checked. The pull request is opened only when `head`
+   * still points at this commit.
+   */
+  toRef?: string;
 }
 
 export interface FixPull {
@@ -236,13 +243,21 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
         now,
         onCiPending,
       });
-      return { files, ci: ci.ci, note: ci.note };
+      return { files, ci: ci.ci, note: ci.note, headSha: isCommitSha(ciRef) ? ciRef : undefined };
     },
 
     async ensureFixPull(spec) {
       const repo = requireRepo(spec.repoUrl);
       if (spec.head === spec.base) {
         throw new Error(`Refusing to open a pull request with head and base both ${spec.base}.`);
+      }
+      if (spec.toRef) {
+        const tip = isCommitSha(spec.head) ? spec.head : await resolveCommitSha(get, repo, spec.head);
+        if (tip !== spec.toRef) {
+          throw new Error(
+            `Refusing to open a pull request: ${spec.head} is ${tip}, but the gates checked ${spec.toRef}.`,
+          );
+        }
       }
       if (spec.existingPrUrl) {
         return retargetPull(get, send, spec.existingPrUrl, spec.base);
@@ -432,14 +447,15 @@ async function resolveCommitSha(
   repo: { owner: string; repo: string },
   ref: string,
 ): Promise<string> {
-  try {
-    const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(ref)}`);
-    if (!response.ok) return ref;
-    const body = (await response.json()) as { sha?: unknown };
-    return typeof body.sha === "string" && body.sha ? body.sha : ref;
-  } catch {
-    return ref;
+  const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(ref)}`);
+  if (!response.ok) {
+    throw new Error(`GitHub commit ${response.status} for ${ref}${await errorSuffix(response)}`);
   }
+  const body = (await response.json()) as { sha?: unknown };
+  if (typeof body.sha !== "string" || !body.sha) {
+    throw new Error(`GitHub commit for ${ref} returned no sha`);
+  }
+  return body.sha;
 }
 
 /**

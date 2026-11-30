@@ -15,6 +15,7 @@ import type { AgentResult, DiffFile, InboundIncident } from "../src/types.js";
 
 const SHA_B = "e6308e4295e9e1406009341891b7a741111df136";
 const SHA_A = "f8ff3454deed00601422cc582d99ca4bb315a20d";
+const GATED = "b".repeat(40);
 
 function loadInbound(name: string): InboundIncident {
   const path = fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -54,6 +55,8 @@ function fakeGithub(input: {
   existing?: string[];
   listError?: Error;
   promoteError?: Error;
+  /** When set, the diff reports this commit. Defaults to GATED. Pass "" to omit it. */
+  headSha?: string;
 }): {
   client: GitHubClient;
   pulls: FixPullSpec[];
@@ -77,7 +80,12 @@ function fakeGithub(input: {
       if (input.signalPending) {
         spec.onCiPending?.({ ref: spec.head, attempt: 1, elapsedMs: 0 });
       }
-      return { ci: input.ci, note: input.note, files: [smallFix] };
+      return {
+        ci: input.ci,
+        note: input.note,
+        files: [smallFix],
+        ...(input.headSha === "" ? {} : { headSha: input.headSha ?? GATED }),
+      };
     },
     async ensureFixPull(spec) {
       pulls.push(spec);
@@ -234,6 +242,7 @@ describe("fix PR base", () => {
       head: "cursor/fix-quote-rounding",
     });
     expect(github.pulls[0]?.existingPrUrl).toBeUndefined();
+    expect(github.pulls[0]?.toRef).toBe(GATED);
     expect(view.state).toBe("PR_OPEN");
     expect(view.agent?.prUrl).toBe("https://github.com/PSchmidt23/demo-commercial-app/pull/2");
     expect(view.stream.some((event) => event.text.includes("base ci-fail-test"))).toBe(true);
@@ -272,7 +281,7 @@ describe("fix PR base", () => {
     expect(seen[0]?.workOnCurrentBranch).toBe(false);
     expect(github.pulls).toEqual([]);
     expect(github.diffs).toEqual([{ base: "ci-fail-lint-type", head: "cursor/fix-lint-type" }]);
-    expect(github.promotions).toEqual([{ branch: "ci-fail-lint-type", toRef: "cursor/fix-lint-type" }]);
+    expect(github.promotions).toEqual([{ branch: "ci-fail-lint-type", toRef: GATED }]);
     expect(view.state).toBe("AUTO_FIXED");
     expect(view.stream.some((event) => event.text.includes("Fast-forwarded ci-fail-lint-type"))).toBe(true);
   });
@@ -306,8 +315,51 @@ describe("fix PR base", () => {
     expect(view.agent?.branch).toBe("cursor/fix-lint-type");
     expect(view.agent?.branchSource).toBe("github_scan");
     expect(view.agent?.source).toBe("sdk");
-    expect(github.promotions).toEqual([{ branch: "ci-fail-lint-type", toRef: "cursor/fix-lint-type" }]);
+    expect(github.promotions).toEqual([{ branch: "ci-fail-lint-type", toRef: GATED }]);
     expect(view.state).toBe("AUTO_FIXED");
+  });
+
+  it("promotes the commit the gates checked when the branch tip would otherwise move", async () => {
+    const runtime = tempRuntime();
+    const checked = "c".repeat(40);
+    const github = fakeGithub({ ci: "success", headSha: checked });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-a.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, "cursor/fix-lint-type"),
+    });
+    expect(github.promotions).toEqual([{ branch: "ci-fail-lint-type", toRef: checked }]);
+    expect(github.promotions[0]?.toRef).not.toBe("cursor/fix-lint-type");
+    expect(view.state).toBe("AUTO_FIXED");
+  });
+
+  it("escalates a live run when the gates have no commit to promote", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({ ci: "success", headSha: "" });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-a.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, "cursor/fix-lint-type"),
+    });
+    expect(view.state).toBe("ESCALATED");
+    expect(github.promotions).toEqual([]);
+    expect(view.reasons).toContain("The gates did not record the commit they checked, so nothing was promoted.");
+  });
+
+  it("says to revert manually when the agent pushed the incident branch itself", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({ ci: "success" });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-a.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, "ci-fail-lint-type"),
+    });
+    expect(view.state).toBe("ESCALATED");
+    expect(github.promotions).toEqual([]);
+    expect(view.reasons).toContain("Agent pushed directly to the incident branch. Nothing promoted, revert manually.");
   });
 
   it("escalates live A with a clear reason when the scan has no fresh branch", async () => {
@@ -492,7 +544,9 @@ describe("pushed branch when the SDK omits it", () => {
     expect(view.state).toBe("ESCALATED");
     expect(view.agent?.branch).toBeUndefined();
     expect(github.pulls).toEqual([]);
-    expect(view.reasons).toContain("Agent did not push a fix branch distinct from the incident branch.");
+    expect(view.reasons).toContain(
+      "Agent named cursor/fix-jpy-discount-conversion-cfa1, which is not a fresh cursor/ branch ahead of ci-fail-test.",
+    );
   });
 
   it("puts a GitHub scan failure in the escalation reason", async () => {
@@ -521,7 +575,9 @@ describe("pushed branch when the SDK omits it", () => {
     });
     expect(view.agent?.branch).toBeUndefined();
     expect(view.state).toBe("ESCALATED");
-    expect(view.reasons).toContain("Agent did not push a fix branch distinct from the incident branch.");
+    expect(view.reasons).toContain(
+      "Agent named cursor/fix-missing, which is not a fresh cursor/ branch ahead of ci-fail-test.",
+    );
     expect(github.pulls).toEqual([]);
   });
 });

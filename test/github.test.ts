@@ -406,4 +406,74 @@ describe("cursor branch scan", () => {
       toRef: "cursor/fix-lint-type",
     })).rejects.toThrow(new RegExp(`GitHub fast-forward ${status}`));
   });
+
+  it("includes the status when a commit lookup fails", async () => {
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: () => json({ message: "missing" }, 404),
+    });
+    await expect(github.promoteBranch({
+      repoUrl: REPO,
+      branch: "ci-fail-lint-type",
+      toRef: "cursor/missing",
+    })).rejects.toThrow(/GitHub commit 404/);
+  });
+});
+
+describe("gated commit", () => {
+  const gated = "a".repeat(40);
+  const moved = "b".repeat(40);
+
+  it("keeps the commit CI waited on when the branch tip moves during the wait", async () => {
+    let branchReads = 0;
+    const patches: unknown[] = [];
+    const pulls: string[] = [];
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url, init) => {
+        if (url.includes("/compare/")) {
+          return json({ files: [{ filename: "src/pricing/currency.ts", status: "modified", additions: 1, deletions: 1 }] });
+        }
+        if (url.includes("/commits/cursor%2Ffix") && !url.includes("check-runs") && !url.includes("/status")) {
+          branchReads += 1;
+          return json({ sha: branchReads === 1 ? gated : moved });
+        }
+        if (url.includes("/check-runs")) {
+          return json({ check_runs: [{ status: "completed", conclusion: "success" }] });
+        }
+        if (url.endsWith("/status")) return json({ state: "pending", total_count: 0, statuses: [] });
+        if (url.includes("/git/refs/heads/") && init?.method === "PATCH") {
+          patches.push(JSON.parse(String(init.body)));
+          return json({ object: { sha: gated } });
+        }
+        if (url.endsWith("/pulls") && init?.method === "POST") {
+          pulls.push(String(init.body));
+          return json({ html_url: "https://github.com/PSchmidt23/demo-commercial-app/pull/8", number: 8, base: { ref: "ci-fail-lint-type" } });
+        }
+        return json({ message: "missing" }, 404);
+      },
+    });
+    const diff = await github.loadAgentDiff({ repoUrl: REPO, base: "ci-fail-lint-type", head: "cursor/fix" });
+    expect(diff.headSha).toBe(gated);
+    expect(branchReads).toBe(1);
+    const promoted = await github.promoteBranch({
+      repoUrl: REPO,
+      branch: "ci-fail-lint-type",
+      toRef: diff.headSha ?? "",
+    });
+    expect(promoted.sha).toBe(gated);
+    expect(patches).toEqual([{ sha: gated, force: false }]);
+    expect(patches).not.toContainEqual({ sha: moved, force: false });
+    await expect(github.ensureFixPull({
+      repoUrl: REPO,
+      base: "ci-fail-lint-type",
+      head: "cursor/fix",
+      title: "fix",
+      body: "checked commit",
+      toRef: diff.headSha,
+    })).rejects.toThrow(new RegExp(`gates checked ${gated}`));
+    expect(pulls).toEqual([]);
+  });
 });

@@ -365,6 +365,7 @@ async function recordGates(
       });
     },
   });
+  result.gatedSha = input.headSha;
   const report = evaluateGates(input);
   move("GATES", {
     gate: report,
@@ -452,6 +453,7 @@ async function resolvePushedBranch(
     text: result.text,
     scanned,
   });
+  if (choice.reason) return { result, scanError: choice.reason };
   if (!choice.branch || !choice.source) return { result };
   return { result: withBranch(result, choice.branch, choice.source, emit) };
 }
@@ -462,8 +464,14 @@ async function promoteFixBranch(
   result: AgentResult,
   emit: (text: string) => void,
 ): Promise<string | undefined> {
-  if (!result.branch || result.branch === inbound.branch) {
+  if (result.branch === inbound.branch) {
+    return "Agent pushed directly to the incident branch. Nothing promoted, revert manually.";
+  }
+  if (!result.branch) {
     return "Agent did not push a fix branch to promote.";
+  }
+  if (!result.gatedSha) {
+    return "The gates did not record the commit they checked, so nothing was promoted.";
   }
   if (inbound.branch === "unknown") {
     return "Incident branch is unknown, so the fix was not fast-forwarded.";
@@ -475,7 +483,7 @@ async function promoteFixBranch(
     const moved = await runtime.github.promoteBranch({
       repoUrl: inbound.repoUrl,
       branch: inbound.branch,
-      toRef: result.branch,
+      toRef: result.gatedSha,
     });
     emit(`Fast-forwarded ${inbound.branch} to ${moved.sha.slice(0, 7)} (${result.branch})`);
     return undefined;
@@ -500,8 +508,14 @@ async function alignFixPull(
   result: AgentResult,
   emit: (text: string) => void,
 ): Promise<{ result: AgentResult; error?: string }> {
-  if (!result.branch || result.branch === inbound.branch) {
+  if (result.branch === inbound.branch) {
+    return { result, error: "Agent pushed directly to the incident branch. Nothing promoted, revert manually." };
+  }
+  if (!result.branch) {
     return { result, error: "Agent did not push a fix branch distinct from the incident branch." };
+  }
+  if (!result.gatedSha) {
+    return { result, error: "The gates did not record the commit they checked, so nothing was promoted." };
   }
   if (inbound.branch === "unknown") {
     return { result, error: "Incident branch is unknown, so the fix PR was not opened." };
@@ -514,6 +528,7 @@ async function alignFixPull(
       repoUrl: inbound.repoUrl,
       base: inbound.branch,
       head: result.branch,
+      toRef: result.gatedSha,
       title: inbound.title,
       body: [
         `Fix for \`${inbound.branch}\`${inbound.sha ? ` @ \`${inbound.sha}\`` : ""}.`,
@@ -637,7 +652,7 @@ async function loadGateInput(
       wait: options.wait,
       onCiPending: options.onCiPending,
     });
-    return { ci: diff.ci, files: diff.files, note: diff.note };
+    return { ci: diff.ci, files: diff.files, note: diff.note, headSha: diff.headSha };
   } catch (error) {
     return {
       ci: "unknown",

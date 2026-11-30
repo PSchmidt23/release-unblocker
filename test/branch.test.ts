@@ -9,6 +9,10 @@ function tip(name: string, committedAt: string, aheadBy: number): ScannedBranch 
   return { name, committedAt, aheadBy };
 }
 
+function missed(name: string) {
+  return { reason: `Agent named ${name}, which is not a fresh cursor/ branch ahead of ci-fail-test.` };
+}
+
 const base = {
   runStartedAt: START,
   incidentBranch: "ci-fail-test",
@@ -71,17 +75,17 @@ describe("selectFixBranch", () => {
   it("accepts a BRANCH line only when the scan shows that branch is fresh and ahead", () => {
     const text = "Done.\nBRANCH: cursor/fix-jpy-discount-conversion-cfa1";
     const name = "cursor/fix-jpy-discount-conversion-cfa1";
-    expect(selectFixBranch({ ...base, text })).toEqual({});
+    expect(selectFixBranch({ ...base, text })).toEqual(missed(name));
     expect(selectFixBranch({
       ...base,
       text,
       scanned: [tip(name, STALE, 2)],
-    })).toEqual({});
+    })).toEqual(missed(name));
     expect(selectFixBranch({
       ...base,
       text,
       scanned: [tip(name, FRESH, 0)],
-    })).toEqual({});
+    })).toEqual(missed(name));
     expect(selectFixBranch({
       ...base,
       text,
@@ -94,7 +98,7 @@ describe("selectFixBranch", () => {
       ...base,
       text: "BRANCH: cursor/fix-jpy-discount-conversion-cfa1",
       scanned: [tip("cursor/fix-jpy-discount-conversion-cfa1", STALE, 3)],
-    })).toEqual({});
+    })).toEqual(missed("cursor/fix-jpy-discount-conversion-cfa1"));
   });
 
   it("accepts a tip inside the 120s clock-skew window and rejects the boundary", () => {
@@ -122,7 +126,7 @@ describe("selectFixBranch", () => {
       ...base,
       text: "BRANCH: cursor/fix-other",
       scanned: [tip("cursor/fix-real", FRESH, 1)],
-    })).toEqual({});
+    })).toEqual(missed("cursor/fix-other"));
   });
 
   it("does not accept a verified name the scan already showed is not ahead", () => {
@@ -130,7 +134,7 @@ describe("selectFixBranch", () => {
       ...base,
       text: "BRANCH: cursor/not-ahead",
       scanned: [tip("cursor/not-ahead", FRESH, 0)],
-    })).toEqual({});
+    })).toEqual(missed("cursor/not-ahead"));
   });
 
   it("does not accept a verified name outside the cursor namespace", () => {
@@ -138,7 +142,7 @@ describe("selectFixBranch", () => {
       ...base,
       text: "BRANCH: main",
       scanned: [tip("main", FRESH, 1)],
-    })).toEqual({});
+    })).toEqual(missed("main"));
     expect(branchNamesFromText("BRANCH: <name>").explicit).toBeUndefined();
   });
 
@@ -157,6 +161,6 @@ describe("selectFixBranch", () => {
       ...base,
       text,
       scanned: [tip("cursor/fix-other", FRESH, 1)],
-    })).toEqual({});
+    })).toEqual(missed("cursor/fix-missing"));
   });
 });

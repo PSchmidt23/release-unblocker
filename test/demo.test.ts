@@ -30,10 +30,10 @@ function view(state: string): IncidentView {
   };
 }
 
-async function listen(handler: (url: string) => { status: number; body: unknown }): Promise<{ base: string; close: () => Promise<void> }> {
+async function listen(handler: (url: string) => { status: number; body: unknown; raw?: boolean }): Promise<{ base: string; close: () => Promise<void> }> {
   const server: Server = createServer((req, res) => {
     const answered = handler(req.url ?? "");
-    const payload = JSON.stringify(answered.body);
+    const payload = answered.raw ? String(answered.body) : JSON.stringify(answered.body);
     res.writeHead(answered.status, {
       "Content-Type": "application/json",
       "Content-Length": Buffer.byteLength(payload),
@@ -108,5 +108,98 @@ describe("demo follow", () => {
     expect(runtime.audit.readAll().length).toBe(records);
     expect(lines.some((line) => line.includes(`duplicate of ${first.id}`))).toBe(true);
     expect(runtime.audit.readAll().filter((record) => record.state === "CLASSIFIED")).toHaveLength(1);
+  });
+
+  it("keeps polling through a few failed checks", async () => {
+    let calls = 0;
+    const open = await listen(() => {
+      calls += 1;
+      if (calls < 4) return { status: 500, body: { error: "busy" } };
+      return { status: 200, body: { incident: view("PR_OPEN") } };
+    });
+    const clock = { time: 0 };
+    const result = await pollIncident(open.base, "inc_poll", {
+      intervalMs: 1,
+      timeoutMs: 60_000,
+      now: () => clock.time,
+      sleep: async (ms) => {
+        clock.time += ms;
+      },
+    });
+    await open.close();
+    expect(result.state).toBe("PR_OPEN");
+    expect(calls).toBe(4);
+  });
+
+  it("stops after five failed checks", async () => {
+    const open = await listen(() => ({ status: 500, body: { error: "busy" } }));
+    const clock = { time: 0 };
+    await expect(pollIncident(open.base, "inc_poll", {
+      intervalMs: 1,
+      timeoutMs: 60_000,
+      now: () => clock.time,
+      sleep: async (ms) => {
+        clock.time += ms;
+      },
+    })).rejects.toThrow(/after 5 failed checks/);
+    await open.close();
+  });
+
+  it("treats a non-JSON response as a failed check", async () => {
+    const open = await listen(() => ({ status: 200, body: "nope", raw: true }));
+    const clock = { time: 0 };
+    await expect(pollIncident(open.base, "inc_poll", {
+      intervalMs: 1,
+      timeoutMs: 60_000,
+      now: () => clock.time,
+      sleep: async (ms) => {
+        clock.time += ms;
+      },
+    })).rejects.toThrow(/not JSON/);
+    await open.close();
+  });
+
+  it("says the incident was not found on a 404", async () => {
+    let calls = 0;
+    const open = await listen(() => {
+      calls += 1;
+      return { status: 404, body: { error: "incident not found" } };
+    });
+    await expect(pollIncident(open.base, "inc_missing", {
+      intervalMs: 1,
+      timeoutMs: 60_000,
+      now: () => 0,
+      sleep: async () => {},
+    })).rejects.toThrow(/Incident inc_missing was not found/);
+    await open.close();
+    expect(calls).toBe(1);
+  });
+
+  it("prints how long the agent has been working", async () => {
+    let calls = 0;
+    const open = await listen(() => {
+      calls += 1;
+      return { status: 200, body: { incident: view(calls < 3 ? "AGENT_RUNNING" : "PR_OPEN") } };
+    });
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+      lines.push(String(line));
+    });
+    const clock = { time: 0 };
+    await pollIncident(open.base, "inc_poll", {
+      intervalMs: 30_000,
+      timeoutMs: 120_000,
+      now: () => clock.time,
+      sleep: async (ms) => {
+        clock.time += ms;
+      },
+    });
+    spy.mockRestore();
+    await open.close();
+    expect(lines).toEqual([
+      "  … AGENT_RUNNING",
+      "  … still AGENT_RUNNING after 30s",
+      "  … PR_OPEN",
+    ]);
   });
 });

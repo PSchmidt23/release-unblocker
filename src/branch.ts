@@ -67,7 +67,7 @@ export function selectFixBranch(input: {
   incidentBranch: string;
   text: string;
   scanned: readonly ScannedBranch[];
-}): { branch?: string; source?: BranchSource } {
+}): { branch?: string; source?: BranchSource; reason?: string } {
   const sdkBranch = input.sdkBranch?.trim();
   if (sdkBranch) return { branch: sdkBranch, source: "sdk" };
 
@@ -77,7 +77,11 @@ export function selectFixBranch(input: {
   // A BRANCH: line is trusted only when the scan already lists that name as fresh.
   // A line that names something else is a conflict, not a hint to take the scan's pick.
   if (names.explicit) {
-    if (!acceptableTextName(names.explicit, input.incidentBranch, input.runStartedAt, input.scanned)) return {};
+    if (!acceptableTextName(names.explicit, input.incidentBranch, input.runStartedAt, input.scanned)) {
+      return {
+        reason: `Agent named ${names.explicit}, which is not a fresh cursor/ branch ahead of ${input.incidentBranch}.`,
+      };
+    }
     return { branch: names.explicit, source: "text_verified" };
   }
 

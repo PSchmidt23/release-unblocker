@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadConfig } from "./config.js";
 import { AuditLog } from "./audit.js";
@@ -13,6 +13,10 @@ import { isTerminal, type IncidentView, type InboundIncident } from "./types.js"
 export const DEMO_POLL_INTERVAL_MS = 2_000;
 /** Stop waiting and say so. A cloud agent plus CI can run well past Node's 5 minute header timeout. */
 export const DEMO_WAIT_TIMEOUT_MS = 20 * 60 * 1000;
+/** A single dropped response is not the end of a long run. */
+export const DEMO_POLL_FAILURES = 5;
+/** Print a heartbeat while the agent or CI is still working. */
+export const DEMO_PROGRESS_MS = 30_000;
 
 const SCENARIOS = {
   A: "scenario-a.json",
@@ -126,6 +130,15 @@ export async function pollIncident(
   const now = options?.now ?? Date.now;
   const started = now();
   let last = "";
+  let lastProgress = started;
+  let failures = 0;
+  const giveUp = async (message: string): Promise<void> => {
+    failures += 1;
+    if (failures >= DEMO_POLL_FAILURES) {
+      throw new Error(`Stopped reading incident ${id} after ${DEMO_POLL_FAILURES} failed checks. Last error: ${message}`);
+    }
+    await sleep(intervalMs);
+  };
   for (;;) {
     if (now() - started > timeoutMs) {
       const seconds = Math.round(timeoutMs / 1000);
@@ -138,15 +151,33 @@ export async function pollIncident(
       response = await fetch(`${base}/api/incidents/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10_000) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Could not read incident ${id} (${message}). The server may still be working. Open the dashboard.`);
+      await giveUp(`Could not read incident ${id} (${message}).`);
+      continue;
     }
-    const body = (await response.json()) as { incident?: IncidentView; error?: string };
+    if (response.status === 404) {
+      throw new Error(`Incident ${id} was not found.`);
+    }
+    let body: { incident?: IncidentView; error?: string };
+    try {
+      body = (await response.json()) as { incident?: IncidentView; error?: string };
+    } catch {
+      await giveUp(`Incident ${id} returned a response that was not JSON.`);
+      continue;
+    }
     if (!response.ok || !body.incident) {
-      throw new Error(body.error ?? `incident ${id} could not be loaded`);
+      await giveUp(body.error ?? `Incident ${id} could not be loaded (${response.status}).`);
+      continue;
     }
+    failures = 0;
     if (body.incident.state !== last) {
       last = body.incident.state;
       console.log(`  … ${last}`);
+    }
+    const working = body.incident.state === "AGENT_RUNNING" || body.incident.state === "WAITING_FOR_CI";
+    if (working && now() - lastProgress >= DEMO_PROGRESS_MS) {
+      const seconds = Math.round((now() - started) / 1000);
+      console.log(`  … still ${body.incident.state} after ${seconds}s`);
+      lastProgress = now();
     }
     if (isTerminal(body.incident.state)) return body.incident;
     await sleep(intervalMs);
@@ -181,7 +212,11 @@ function readArg(name: string): string | undefined {
 function invokedDirectly(): boolean {
   const entry = process.argv[1];
   if (!entry) return false;
-  return import.meta.url === pathToFileURL(entry).href;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+  } catch {
+    return import.meta.url === pathToFileURL(entry).href;
+  }
 }
 
 if (invokedDirectly()) {
