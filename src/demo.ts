@@ -101,21 +101,66 @@ async function postToServer(raw: Buffer, forceDry: boolean): Promise<IncidentVie
 }
 
 function printView(view: IncidentView): void {
-  const lines = [
-    "",
-    `${view.id}  ${view.state}`,
-    view.title,
-    view.classification
-      ? `${view.classification.category}  ${view.classification.risk}  ${view.classification.policy}`
-      : "unclassified",
-  ];
-  if (view.agent?.prUrl) lines.push(`PR ${view.agent.prUrl}${view.agent.source === "mock" ? " (simulated)" : ""}`);
-  if (view.agent?.branch) lines.push(`branch ${view.agent.branch}`);
-  if (view.reasons.length) lines.push(...view.reasons.map((reason) => `- ${reason}`));
-  if (view.summary) {
-    lines.push("", view.summary.whatBroke, view.summary.recommendedAction, `(summary: ${view.summary.source})`);
+  const oneLine = (text: string, limit = 120): string => {
+    const flat = text.replace(/\s+/g, " ").trim();
+    if (flat.length <= limit) return flat;
+    return `${flat.slice(0, limit - 1)}…`;
+  };
+  const letterOf = (keys: string[]): string => {
+    for (const key of keys) {
+      const match = /demo-scenario-([a-z])/i.exec(key);
+      const letter = match?.[1];
+      if (letter) return letter.toUpperCase();
+    }
+    return "";
+  };
+  const httpsHref = (value: string | undefined): string => {
+    if (!value) return "";
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" ? url.href : "";
+    } catch {
+      return "";
+    }
+  };
+  const categoryLabels: Record<string, string> = {
+    lint_type: "Lint/type error",
+    test_failure: "Failing test",
+    dependency_cve: "Dependency advisory",
+    sast: "Security finding",
+    merge_conflict: "Merge conflict",
+    unknown: "Unknown failure",
+  };
+  const policyLabels: Record<string, string> = {
+    auto_fix_branch: "Fix on the branch",
+    open_fix_pr: "Open a fix PR",
+    escalate_human: "Hand to a human",
+  };
+  const letter = letterOf(view.dedupeKeys);
+  const tag = letter ? `${letter}: ` : "";
+  let headline: string;
+  if (view.state === "AUTO_FIXED") headline = `✓ ${tag}fixed on ${view.branch || "the branch"}`;
+  else if (view.state === "PR_OPEN") {
+    const href = httpsHref(view.agent?.prUrl);
+    headline = `→ ${tag}PR opened${href ? ` ${href}` : ""}`;
+  } else if (view.state === "ESCALATED") headline = `! ${tag}sent to a human`;
+  else if (view.state === "FAILED") {
+    const why = view.error ? `: ${oneLine(view.error)}` : "";
+    headline = `! ${tag}automation error${why}`;
+  } else headline = `${tag}${view.state}`.trim();
+
+  const lines = ["", headline];
+  if (view.title) lines.push(oneLine(view.title));
+  if (view.classification) {
+    const category = categoryLabels[view.classification.category] ?? view.classification.category;
+    const policy = policyLabels[view.classification.policy] ?? view.classification.policy;
+    lines.push(`${category} · ${view.classification.risk} · ${policy}`);
   }
-  if (view.error) lines.push(view.error);
+  const reasons = view.reasons.length > 0 ? view.reasons : (view.classification?.reasons ?? []);
+  for (const reason of reasons) lines.push(`- ${oneLine(reason)}`);
+  if (view.state !== "FAILED" && view.summary?.recommendedAction) lines.push(oneLine(view.summary.recommendedAction));
+  const base = readArg("server") ?? `http://${process.env.HOST ?? "127.0.0.1"}:${process.env.PORT ?? "8787"}`;
+  lines.push(`Dashboard: ${base.replace(/\/$/, "")}`);
   console.log(lines.join("\n"));
 }
 

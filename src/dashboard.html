@@ -27,34 +27,33 @@
       margin: 0;
       background: var(--bg);
       color: var(--ink);
-      font: 15px/1.45 ui-sans-serif, "Segoe UI", sans-serif;
+      font: 17px/1.5 ui-sans-serif, "Segoe UI", sans-serif;
       display: flex;
       flex-direction: column;
       overflow: hidden;
     }
+    .mode-strip {
+      margin: 0;
+      padding: 12px 32px;
+      font-size: 17px;
+      font-weight: 650;
+      line-height: 1.4;
+    }
+    .mode-strip.mock { background: var(--amber-bg); color: var(--amber); }
+    .mode-strip.live { background: var(--green-bg); color: var(--green); }
     header {
       display: flex;
       justify-content: space-between;
       gap: 24px;
-      align-items: flex-end;
-      padding: 28px 32px 18px;
+      align-items: baseline;
+      padding: 22px 32px 16px;
       border-bottom: 1px solid var(--line);
     }
-    h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -0.03em; }
-    .kicker { margin: 0 0 4px; color: var(--muted); font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; }
-    #meta { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-    .pill {
-      border: 1px solid var(--line);
-      background: var(--panel);
-      border-radius: 999px;
-      padding: 4px 10px;
-      font: 12px/1.4 ui-monospace, monospace;
-    }
-    .pill.live { background: var(--green-bg); color: var(--green); border-color: transparent; }
-    .pill.mock { background: var(--amber-bg); color: var(--amber); border-color: transparent; }
+    h1 { margin: 0; font-size: 30px; font-weight: 650; letter-spacing: -0.03em; }
+    .meta-quiet { margin: 0; color: var(--muted); font-size: 13px; text-align: right; }
     main {
       display: grid;
-      grid-template-columns: 320px 1fr;
+      grid-template-columns: 360px 1fr;
       flex: 1;
       min-height: 0;
     }
@@ -64,86 +63,261 @@
       width: 100%;
       text-align: left;
       border: 1px solid transparent;
+      border-left-width: 4px;
       background: transparent;
       color: inherit;
       border-radius: 10px;
-      padding: 12px;
+      padding: 12px 12px 12px 14px;
       cursor: pointer;
       margin-bottom: 6px;
+      font: inherit;
     }
-    .item strong { display: block; font-size: 14px; }
-    .item span { color: var(--muted); font-size: 12px; }
-    .item.selected { background: var(--panel); border-color: var(--line); box-shadow: var(--shadow); }
-    #detail { padding: 22px 28px 48px; }
-    .empty { color: var(--muted); max-width: 46ch; }
-    .state { font: 12px/1 ui-monospace, monospace; padding: 3px 7px; border-radius: 999px; }
-    .state.AUTO_FIXED { background: var(--green-bg); color: var(--green); }
-    .state.PR_OPEN { background: var(--blue-bg); color: var(--blue); }
-    .state.ESCALATED, .state.FAILED { background: var(--red-bg); color: var(--red); }
-    .state.AGENT_RUNNING, .state.WAITING_FOR_CI, .state.GATES, .state.CLASSIFIED, .state.RECEIVED { background: var(--amber-bg); color: var(--amber); }
-    .stepper { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0 20px; }
+    .item strong { display: block; font-size: 16px; font-weight: 650; line-height: 1.35; }
+    .item .sub {
+      display: block;
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .item.tone-green { border-left-color: var(--green); }
+    .item.tone-blue { border-left-color: var(--blue); }
+    .item.tone-red { border-left-color: var(--red); }
+    .item.tone-amber { border-left-color: var(--amber); }
+    .item.selected { background: var(--panel); border-color: var(--line); border-left-width: 4px; box-shadow: var(--shadow); }
+    .item.selected.tone-green { border-left-color: var(--green); }
+    .item.selected.tone-blue { border-left-color: var(--blue); }
+    .item.selected.tone-red { border-left-color: var(--red); }
+    .item.selected.tone-amber { border-left-color: var(--amber); }
+    #detail { padding: 22px 32px 64px; }
+    .sheet { max-width: 900px; }
+    .empty { color: var(--muted); max-width: 46rem; }
+    #detail .empty { color: var(--ink); }
+    .cmd { margin: 8px 0; }
+    .hint { color: var(--muted); font-size: 14px; margin: 14px 4px 4px; }
+    .banner {
+      border-radius: 14px;
+      padding: 18px 20px;
+      font-size: 26px;
+      font-weight: 650;
+      line-height: 1.35;
+      letter-spacing: -0.02em;
+      margin: 0 0 16px;
+      overflow-wrap: anywhere;
+    }
+    .banner code { font-family: inherit; font-size: 1em; font-weight: 650; }
+    .banner.green { background: var(--green-bg); color: var(--green); }
+    .banner.blue { background: var(--blue-bg); color: var(--blue); }
+    .banner.red { background: var(--red-bg); color: var(--red); }
+    .banner.amber { background: var(--amber-bg); color: var(--amber); }
+    .live { margin: 0 0 16px; }
+    .live p { margin: 0 0 6px; font-size: 22px; font-weight: 650; line-height: 1.35; }
+    .live .note { margin-top: 4px; color: var(--muted); font-size: 15px; font-weight: 400; }
+    .stepper { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 4px 0 18px; }
     .step {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       border: 1px solid var(--line);
-      border-radius: 8px;
-      padding: 6px 8px;
-      font: 11px/1 ui-monospace, monospace;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font: 14px/1.3 ui-sans-serif, "Segoe UI", sans-serif;
       color: var(--muted);
       background: var(--panel);
     }
     .step.done { color: var(--ink); border-color: #c8bfb0; }
     .step.current { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .step.skipped { color: #8a8276; border-style: dashed; }
+    .step.failed { color: var(--red); border-color: #e4c2bc; background: var(--red-bg); }
+    .step .skip { font-size: 12px; }
+    .pulse {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #fff;
+      animation: pulse 1.4s ease-out infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.7); }
+      70% { box-shadow: 0 0 0 7px rgba(255, 255, 255, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0); }
+    }
+    h2.incident-title {
+      margin: 4px 0 2px;
+      font-size: 26px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      text-transform: none;
+      color: var(--ink);
+      line-height: 1.25;
+    }
+    .incident-id { margin: 0 0 18px; color: var(--muted); font-size: 11px; }
     section.card {
       background: var(--panel);
       border: 1px solid var(--line);
       border-radius: 12px;
-      padding: 14px 16px;
+      padding: 16px 18px;
       margin-bottom: 12px;
     }
-    h2 { margin: 0 0 8px; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
-    .check { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
-    .check:first-of-type { border-top: 0; }
-    .pass { color: var(--green); font-family: ui-monospace, monospace; font-size: 12px; }
-    .fail { color: var(--red); font-family: ui-monospace, monospace; font-size: 12px; }
+    section.card h2 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      font-weight: 650;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    section.card p { margin: 0 0 10px; }
+    section.card p:last-child { margin-bottom: 0; }
+    .because { margin-top: 12px; }
+    .row { display: flex; gap: 18px; flex-wrap: wrap; }
+    .row div { min-width: 140px; }
+    .label { color: var(--muted); font-size: 13px; margin-bottom: 2px; }
+    .chip {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 15px;
+      font-weight: 650;
+      line-height: 1.4;
+    }
+    .chip.low { background: var(--green-bg); color: var(--green); }
+    .chip.medium { background: var(--amber-bg); color: var(--amber); }
+    .chip.high { background: var(--red-bg); color: var(--red); }
+    .check-item {
+      display: grid;
+      grid-template-columns: 40px 1fr;
+      gap: 10px;
+      align-items: start;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+    }
+    .gate-try .check-item:first-of-type { border-top: 0; }
+    .tick { font-size: 28px; line-height: 1; font-weight: 700; }
+    .tick.pass { color: var(--green); }
+    .tick.fail { color: var(--red); }
+    .check-label { font-size: 17px; font-weight: 650; }
+    .check-reason { color: var(--muted); font-size: 14px; margin-top: 2px; }
+    .gate-try h3 {
+      margin: 14px 0 0;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: 0;
+      text-transform: none;
+      color: var(--ink);
+    }
+    .muted { color: var(--muted); }
+    details.tech {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px 18px 16px;
+      margin-bottom: 12px;
+    }
+    details.tech summary { cursor: pointer; font-size: 17px; font-weight: 650; }
+    details.tech .row { margin-top: 14px; }
+    .stream-label {
+      margin: 16px 0 8px;
+      font-size: 13px;
+      font-weight: 650;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
     pre {
       margin: 0;
       white-space: pre-wrap;
-      font: 12px/1.5 ui-monospace, monospace;
+      font: 13px/1.45 ui-monospace, monospace;
       background: #1c1915;
       color: #f3efe6;
       border-radius: 10px;
       padding: 12px;
-      max-height: 280px;
+      max-height: 200px;
       overflow: auto;
     }
-    a { color: var(--blue); }
-    .row { display: flex; gap: 18px; flex-wrap: wrap; }
-    .row div { min-width: 140px; }
-    .label { color: var(--muted); font-size: 12px; }
+    a { color: var(--blue); font-weight: 650; }
+    code { font-family: ui-monospace, monospace; font-size: 0.92em; }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse { animation: none; }
+    }
     @media (max-width: 860px) {
       body { overflow: auto; }
       main { grid-template-columns: 1fr; }
       header { flex-direction: column; align-items: flex-start; }
+      .meta-quiet { text-align: left; }
+      .mode-strip, header, #detail { padding-left: 16px; padding-right: 16px; }
       #list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; }
     }
   </style>
 </head>
 <body>
+  <div id="mode" class="mode-strip mock" role="status">Rehearsal mode: agent is simulated, nothing is pushed.</div>
   <header>
-    <div>
-      <p class="kicker">Webhook → classify → agent → gates</p>
-      <h1>Release Unblocker</h1>
-    </div>
-    <div id="meta"></div>
+    <h1>Release Unblocker</h1>
+    <p id="meta" class="meta-quiet"></p>
   </header>
   <main>
     <aside id="list"></aside>
     <section id="detail"></section>
   </main>
   <script>
-    const FLOW = ["RECEIVED", "CLASSIFIED", "AGENT_RUNNING", "WAITING_FOR_CI", "GATES"];
+    const FLOW = [
+      { id: "RECEIVED", label: "1 Received" },
+      { id: "CLASSIFIED", label: "2 Diagnosed" },
+      { id: "AGENT_RUNNING", label: "3 Agent working" },
+      { id: "WAITING_FOR_CI", label: "4 Waiting for CI" },
+      { id: "GATES", label: "5 Safety checks" },
+    ];
     const TERMINAL = ["AUTO_FIXED", "PR_OPEN", "ESCALATED", "FAILED"];
+    const REFRESH_MS = 300;
+    const CATEGORY_LABEL = {
+      lint_type: "Lint/type error",
+      test_failure: "Failing test",
+      dependency_cve: "Dependency advisory",
+      sast: "Security finding",
+      merge_conflict: "Merge conflict",
+      unknown: "Unknown failure",
+    };
+    const POLICY_LABEL = {
+      auto_fix_branch: "Fix on the branch",
+      open_fix_pr: "Open a fix PR",
+      escalate_human: "Hand to a human",
+    };
+    const RISK_LABEL = { low: "Low", medium: "Medium", high: "High" };
+    const OUTCOME_WORD = {
+      AUTO_FIXED: "Fixed",
+      PR_OPEN: "PR opened",
+      ESCALATED: "Human",
+      FAILED: "Failed",
+    };
+    const SIDEBAR_OUTCOME = {
+      AUTO_FIXED: "Fixed on branch",
+      PR_OPEN: "PR opened",
+      ESCALATED: "Human",
+      FAILED: "Failed",
+      RECEIVED: "Received",
+      CLASSIFIED: "Diagnosed",
+      AGENT_RUNNING: "Agent working",
+      WAITING_FOR_CI: "Waiting for CI",
+      GATES: "Safety checks",
+    };
+    const GATE_LABEL = {
+      ci_green: "CI passes on the fix",
+      diff_lines: "Small change (≤ 80 lines)",
+      diff_files: "Few files (≤ 4)",
+      protected_paths: "Doesn't touch auth / migrations / infra",
+      tests_intact: "No tests deleted or skipped",
+    };
+    const detailsOpen = new Set();
     let selectedId = null;
     let renderedId = null;
+    let refreshTimer = 0;
+    let refreshRunning = false;
+    let refreshAgain = false;
+    let elapsedTimer = 0;
 
     function esc(value) {
       return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
@@ -151,140 +325,475 @@
       }[ch]));
     }
 
-    async function refresh() {
-      const [meta, data] = await Promise.all([
-        fetch("/api/meta").then((r) => r.json()),
-        fetch("/api/incidents").then((r) => r.json()),
-      ]);
-      renderMeta(meta);
-      const incidents = data.incidents || [];
-      if (!selectedId && incidents[0]) selectedId = incidents[0].id;
-      if (selectedId && !incidents.some((item) => item.id === selectedId) && incidents[0]) {
-        selectedId = incidents[0].id;
+    function oneLine(value, limit) {
+      const flat = String(value ?? "").replace(/\s+/g, " ").trim();
+      if (flat.length <= limit) return flat;
+      return `${flat.slice(0, limit - 1)}…`;
+    }
+
+    function httpsUrl(value) {
+      try {
+        const url = new URL(String(value));
+        if (url.protocol !== "https:") return "";
+        return url.href;
+      } catch {
+        return "";
       }
-      renderList(incidents);
-      renderDetail(incidents.find((item) => item.id === selectedId));
+    }
+
+    function prNumber(href) {
+      const match = /\/pull\/(\d+)\/?$/.exec(href || "");
+      return match ? match[1] : "";
+    }
+
+    function formatElapsed(createdAt) {
+      const start = Date.parse(createdAt);
+      const seconds = Number.isNaN(start) ? 0 : Math.max(0, Math.floor((Date.now() - start) / 1000));
+      const minutes = Math.floor(seconds / 60);
+      return `${minutes}m ${seconds % 60}s`;
+    }
+
+    function formatCost(agent) {
+      if (!agent || !agent.usage || typeof agent.usage.chargedCents !== "number") return "—";
+      const dollars = (agent.usage.chargedCents / 100).toFixed(2);
+      return agent.source === "mock" ? `$${dollars} simulated` : `$${dollars}`;
+    }
+
+    function repoName(url) {
+      const match = /github\.com\/([^/\s]+)\/([^/\s]+)/.exec(String(url || ""));
+      if (!match) return "PSchmidt23/demo-commercial-app";
+      return `${match[1]}/${match[2].replace(/\.git$/, "")}`;
+    }
+
+    function scenarioLetter(incident) {
+      const keys = (incident && incident.dedupeKeys) || [];
+      for (const key of keys) {
+        const match = /demo-scenario-([a-z])/i.exec(String(key));
+        if (match) return match[1].toUpperCase();
+      }
+      return "";
+    }
+
+    function toneOf(state) {
+      if (state === "AUTO_FIXED") return "green";
+      if (state === "PR_OPEN") return "blue";
+      if (state === "ESCALATED" || state === "FAILED") return "red";
+      return "amber";
+    }
+
+    function labelOf(map, key) {
+      return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : key;
+    }
+
+    function stopElapsed() {
+      if (elapsedTimer) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = 0;
+      }
+    }
+
+    function armElapsed(createdAt) {
+      stopElapsed();
+      const node = document.getElementById("elapsed");
+      if (!node) return;
+      const tick = () => { node.textContent = formatElapsed(createdAt); };
+      tick();
+      elapsedTimer = setInterval(tick, 1000);
+    }
+
+    function sameList(left, right) {
+      if (!left || !right || left.length !== right.length) return false;
+      for (let i = 0; i < left.length; i += 1) {
+        if (left[i] !== right[i]) return false;
+      }
+      return true;
+    }
+
+    function firstGateFailure(incident) {
+      for (const report of incident.gates || []) {
+        for (const check of report.checks || []) {
+          if (!check.passed && check.reason) return String(check.reason).replace(/\.\s*$/, "");
+        }
+      }
+      return "";
+    }
+
+    function protectedPhrase(paths) {
+      if (!paths || !paths.length) return "";
+      const path = String(paths[0]);
+      const match = /^(src\/auth|auth|migrations|infra)(?:\/|$)/.exec(path);
+      const where = match ? match[1] : path;
+      return `touches protected code (${where})`;
+    }
+
+    function banner(incident) {
+      const branch = incident.branch || "the branch";
+      if (incident.state === "AUTO_FIXED") {
+        return { tone: "green", html: `Fixed automatically on <code>${esc(branch)}</code>` };
+      }
+      if (incident.state === "PR_OPEN") {
+        const href = httpsUrl(incident.agent && incident.agent.prUrl);
+        const number = prNumber(href);
+        const label = number ? `PR #${esc(number)}` : "PR";
+        return { tone: "blue", html: `Fix ready for review: ${label} into <code>${esc(branch)}</code>` };
+      }
+      if (incident.state === "ESCALATED") {
+        const why = firstGateFailure(incident)
+          || protectedPhrase(incident.classification && incident.classification.protectedPaths)
+          || "a human needs to decide";
+        return { tone: "red", html: `Sent to a human: ${esc(why)}` };
+      }
+      if (incident.state === "FAILED") {
+        return { tone: "red", html: `Automation error: ${esc(incident.error || "unknown error")}` };
+      }
+      return {
+        tone: "amber",
+        html: `Agent is working… <span id="elapsed">${esc(formatElapsed(incident.createdAt))}</span>`,
+      };
+    }
+
+    function stepHtml(label, kind) {
+      if (kind === "current") {
+        return `<span class="step current" aria-current="step"><span class="pulse" aria-hidden="true"></span>${esc(label)}</span>`;
+      }
+      if (kind === "done") {
+        return `<span class="step done"><span class="mark" aria-hidden="true">✓</span>${esc(label)}</span>`;
+      }
+      if (kind === "failed") {
+        return `<span class="step failed"><span class="mark" aria-hidden="true">✗</span>${esc(label)}</span>`;
+      }
+      if (kind === "skipped") {
+        return `<span class="step skipped">${esc(label)} <span class="skip">skipped</span></span>`;
+      }
+      return `<span class="step">${esc(label)}</span>`;
+    }
+
+    function stepper(incident) {
+      const reached = new Set((incident.timeline || []).map((step) => step.state));
+      const terminal = TERMINAL.includes(incident.state);
+      const steps = FLOW.map((step) => {
+        if (incident.state === step.id) return stepHtml(step.label, "current");
+        if (reached.has(step.id)) return stepHtml(step.label, "done");
+        if (terminal) return stepHtml(step.label, "skipped");
+        return stepHtml(step.label, "");
+      });
+      if (terminal) {
+        const word = labelOf(OUTCOME_WORD, incident.state);
+        steps.push(stepHtml(word, incident.state === "FAILED" ? "failed" : "done"));
+      } else {
+        steps.push(stepHtml("Outcome", ""));
+      }
+      return `<div class="stepper" aria-label="Progress">${steps.join("")}</div>`;
+    }
+
+    function liveText(text) {
+      const flat = String(text).replace(/\s+/g, " ").trim();
+      const pending = /^WAITING_FOR_CI\s+\S+\s+still pending after (\d+)s$/i.exec(flat);
+      if (pending) return `CI still pending after ${pending[1]}s`;
+      return flat;
+    }
+
+    function liveBlock(incident) {
+      if (incident.state !== "AGENT_RUNNING" && incident.state !== "WAITING_FOR_CI") return "";
+      const lines = (incident.stream || [])
+        .filter((event) => event && event.kind !== "usage" && String(event.text || "").trim())
+        .slice(-2)
+        .map((event) => liveText(event.text));
+      const body = lines.length
+        ? lines.map((line) => `<p>${esc(oneLine(line, 180))}</p>`).join("")
+        : `<p>Starting the cloud agent…</p>`;
+      return `<div class="live">${body}<p class="note">Cloud agents usually take 2-5 minutes.</p></div>`;
+    }
+
+    function whatFailed(incident) {
+      const classification = incident.classification;
+      if (!classification) return "";
+      const because = classification.reasons && classification.reasons.length > 1 ? classification.reasons[1] : "";
+      const risk = classification.risk === "low" || classification.risk === "medium" || classification.risk === "high"
+        ? classification.risk
+        : "high";
+      return `<section class="card">
+        <h2>What failed</h2>
+        <div class="row">
+          <div><div class="label">Category</div>${esc(labelOf(CATEGORY_LABEL, classification.category))}</div>
+          <div><div class="label">Risk</div><span class="chip ${esc(risk)}">${esc(labelOf(RISK_LABEL, risk))}</span></div>
+          <div><div class="label">Policy</div>${esc(labelOf(POLICY_LABEL, classification.policy))}</div>
+          <div><div class="label">Branch</div><code>${esc(incident.branch || "")}</code></div>
+        </div>
+        ${because ? `<p class="because">${esc(because)}</p>` : ""}
+      </section>`;
+    }
+
+    function whatAgentDid(incident) {
+      const text = incident.summary && incident.summary.whatTheAgentDid;
+      const href = httpsUrl(incident.agent && incident.agent.prUrl);
+      if (!text && !href) return "";
+      const number = prNumber(href);
+      const linkText = number ? `PR #${esc(number)}` : esc(href);
+      const simulated = incident.agent && incident.agent.source === "mock" ? " (simulated)" : "";
+      const link = href ? `<p class="pr"><a href="${esc(href)}">${linkText}</a>${simulated}</p>` : "";
+      return `<section class="card">
+        <h2>What the agent did</h2>
+        ${text ? `<p>${esc(text)}</p>` : ""}
+        ${link}
+      </section>`;
+    }
+
+    function repeatsTitle(text, title) {
+      if (!text || !title) return false;
+      return text === title || text.startsWith(`${title}`);
+    }
+
+    function summaryCard(incident) {
+      const summary = incident.summary;
+      if (!summary) return "";
+      const because = incident.classification && incident.classification.reasons && incident.classification.reasons.length > 1
+        ? incident.classification.reasons[1]
+        : "";
+      const blocks = [];
+      if (summary.whatBroke && !repeatsTitle(summary.whatBroke, incident.title)) {
+        blocks.push(`<p><strong>What broke.</strong> ${esc(summary.whatBroke)}</p>`);
+      }
+      if (
+        summary.likelyCause
+        && summary.likelyCause !== because
+        && summary.likelyCause !== summary.whatTheAgentDid
+        && !repeatsTitle(summary.likelyCause, incident.title)
+      ) {
+        blocks.push(`<p><strong>Likely cause.</strong> ${esc(summary.likelyCause)}</p>`);
+      }
+      if (summary.recommendedAction) {
+        blocks.push(`<p><strong>Next.</strong> ${esc(summary.recommendedAction)}</p>`);
+      }
+      if (!blocks.length) return "";
+      return `<section class="card"><h2>Summary</h2>${blocks.join("")}</section>`;
+    }
+
+    function extraReasons(incident) {
+      const known = new Set((incident.classification && incident.classification.reasons) || []);
+      const gateText = new Set();
+      for (const report of incident.gates || []) {
+        for (const check of report.checks || []) {
+          if (check.reason) gateText.add(check.reason);
+        }
+      }
+      return (incident.reasons || []).filter((reason) => !known.has(reason) && !gateText.has(reason));
+    }
+
+    function humanReasons(incident) {
+      const classificationReasons = (incident.classification && incident.classification.reasons) || [];
+      if (sameList(incident.reasons, classificationReasons)) return "";
+      const extras = extraReasons(incident);
+      if (!extras.length) return "";
+      return `<section class="card"><h2>Why a human has this</h2>${extras.map((reason) => `<p>${esc(reason)}</p>`).join("")}</section>`;
+    }
+
+    function safetyChecks(incident) {
+      const reports = incident.gates || [];
+      if (!reports.length) {
+        if (incident.state !== "ESCALATED") return "";
+        return `<section class="card"><h2>Safety checks</h2><p class="muted">Skipped. The agent only diagnosed this and did not change code.</p></section>`;
+      }
+      const many = reports.length >= 2;
+      const blocks = reports.map((report, index) => {
+        const title = !many ? "" : index === 0 ? "First try (too big)" : index === 1 ? "Second try" : `Try ${index + 1}`;
+        const checks = (report.checks || []).map((check) => {
+          const label = labelOf(GATE_LABEL, check.id);
+          const passed = Boolean(check.passed);
+          return `<div class="check-item">
+            <span class="tick ${passed ? "pass" : "fail"}" aria-hidden="true">${passed ? "✓" : "✗"}</span>
+            <div>
+              <div class="check-label">${esc(label)}</div>
+              ${check.reason ? `<div class="check-reason">${esc(check.reason)}</div>` : ""}
+            </div>
+          </div>`;
+        }).join("");
+        return `<div class="gate-try">${title ? `<h3>${esc(title)}</h3>` : ""}${checks}</div>`;
+      }).join("");
+      return `<section class="card"><h2>Safety checks</h2>${blocks}</section>`;
+    }
+
+    function stat(label, value) {
+      return `<div><div class="label">${esc(label)}</div>${esc(value)}</div>`;
+    }
+
+    function technicalDetails(incident) {
+      const agent = incident.agent;
+      const open = detailsOpen.has(incident.id) ? " open" : "";
+      const rows = [];
+      if (agent) {
+        rows.push(stat("Agent", agent.agentId));
+        rows.push(stat("Runs", (agent.runIds || []).join(", ") || "—"));
+        rows.push(stat("Attempts", String(agent.attempts)));
+        rows.push(stat("Mode", agent.mode === "plan" ? "Plan only, no edits" : "Editing"));
+        rows.push(stat("Agent branch", agent.branch || "—"));
+        rows.push(stat("Tokens", agent.usage ? String(agent.usage.totalTokens) : "—"));
+        rows.push(stat("Cost", formatCost(agent)));
+      }
+      if (incident.evidenceNote) rows.push(stat("Evidence", incident.evidenceNote));
+      if (incident.summary) {
+        const note = incident.summary.note ? `${incident.summary.source}. ${incident.summary.note}` : incident.summary.source;
+        rows.push(stat("Summary", note));
+      }
+      const stream = (incident.stream || []).length
+        ? incident.stream.map((event) => esc(`${event.kind}  ${event.text}`)).join("\n")
+        : "Waiting for events.";
+      return `<details class="tech"${open}>
+        <summary>Technical details</summary>
+        ${rows.length ? `<div class="row">${rows.join("")}</div>` : ""}
+        <h3 class="stream-label">Agent stream</h3>
+        <pre>${stream}</pre>
+      </details>`;
+    }
+
+    function emptyDetail() {
+      return `<div class="empty">
+        <p>No incident yet. In another terminal, run:</p>
+        <p class="cmd"><strong>A</strong> <code>npm run demo -- --scenario A</code></p>
+        <p class="cmd"><strong>B</strong> <code>npm run demo -- --scenario B</code></p>
+        <p class="cmd"><strong>C</strong> <code>npm run demo -- --scenario C</code></p>
+        <p class="hint">Clear: <code>rm data/audit.jsonl</code></p>
+      </div>`;
+    }
+
+    function sidebarLabel(item) {
+      const letter = scenarioLetter(item);
+      const category = item.classification
+        ? labelOf(CATEGORY_LABEL, item.classification.category)
+        : "Incident";
+      const head = letter ? `${letter} · ${category}` : category;
+      return `${head} → ${labelOf(SIDEBAR_OUTCOME, item.state)}`;
     }
 
     function renderMeta(meta) {
-      const mode = meta.mode === "live" ? "live" : "mock";
-      document.getElementById("meta").innerHTML = [
-        `<span class="pill ${mode}">${mode}</span>`,
-        `<span class="pill">${esc(meta.model)}</span>`,
-        `<span class="pill">grok ${meta.grok ? esc(meta.grokModel) : "off"}</span>`,
-        `<span class="pill">github ${meta.github ? "on" : "off"}</span>`,
-      ].join("");
+      const live = meta.mode === "live";
+      const strip = document.getElementById("mode");
+      strip.className = live ? "mode-strip live" : "mode-strip mock";
+      strip.textContent = live
+        ? `Live: real Cursor cloud agent on ${repoName(meta.repo)}.`
+        : "Rehearsal mode: agent is simulated, nothing is pushed.";
+      document.getElementById("meta").textContent = [
+        meta.model ? String(meta.model) : "model unset",
+        meta.grok ? `grok ${meta.grokModel}` : "grok off",
+        meta.github ? "github on" : "github off",
+      ].join(" · ");
     }
 
     function renderList(incidents) {
       const list = document.getElementById("list");
+      const hint = `<p class="hint">Clear: <code>rm data/audit.jsonl</code></p>`;
       if (!incidents.length) {
-        list.innerHTML = `<p class="empty">No incidents yet.</p>`;
+        list.innerHTML = `<p class="empty">No incidents yet.</p>${hint}`;
         return;
       }
       list.innerHTML = incidents.map((item) => `
-        <button class="item ${item.id === selectedId ? "selected" : ""}" data-id="${esc(item.id)}">
-          <strong>${esc(item.title)}</strong>
-          <span class="state ${esc(item.state)}">${esc(item.state)}</span>
-          <span>${esc(item.classification ? item.classification.category + " · " + item.classification.policy : item.id)}</span>
+        <button class="item tone-${esc(toneOf(item.state))} ${item.id === selectedId ? "selected" : ""}" data-id="${esc(item.id)}">
+          <strong>${esc(sidebarLabel(item))}</strong>
+          <span class="sub">${esc(item.title || "")}</span>
         </button>
-      `).join("");
+      `).join("") + hint;
       for (const button of list.querySelectorAll("button")) {
         button.addEventListener("click", () => {
           selectedId = button.dataset.id;
-          refresh();
+          refreshNow();
         });
       }
     }
 
     function renderDetail(incident) {
       const root = document.getElementById("detail");
-      const switched = (incident && incident.id) !== renderedId;
+      const previous = root.querySelector("details.tech");
+      if (previous && renderedId) {
+        if (previous.open) detailsOpen.add(renderedId);
+        else detailsOpen.delete(renderedId);
+      }
+      const preTops = [...root.querySelectorAll("pre")].map((node) => node.scrollTop);
+      const panelTop = root.scrollTop;
+      const switched = !incident || incident.id !== renderedId;
+      stopElapsed();
       if (!incident) {
-        root.innerHTML = `<p class="empty">Run <code>npm run demo -- --scenario A</code> in another terminal. Scenarios B and C are the test failure and the auth finding.</p>`;
+        root.innerHTML = emptyDetail();
         renderedId = null;
         return;
       }
-      const reached = new Set(incident.timeline.map((step) => step.state));
-      const showWait = incident.state === "WAITING_FOR_CI" || reached.has("WAITING_FOR_CI");
-      const flow = showWait ? FLOW : FLOW.filter((state) => state !== "WAITING_FOR_CI");
-      const steps = flow.map((state) => {
-        const current = incident.state === state;
-        const done = reached.has(state);
-        return `<span class="step ${current ? "current" : ""} ${done ? "done" : ""}">${esc(state)}</span>`;
-      }).join("");
-      const terminal = TERMINAL.includes(incident.state)
-        ? `<span class="step current">${esc(incident.state)}</span>`
-        : "";
-      const classification = incident.classification ? `
-        <section class="card">
-          <h2>Classification</h2>
-          <div class="row">
-            <div><div class="label">Category</div>${esc(incident.classification.category)}</div>
-            <div><div class="label">Risk</div>${esc(incident.classification.risk)}</div>
-            <div><div class="label">Policy</div>${esc(incident.classification.policy)}</div>
-            <div><div class="label">Branch</div>${esc(incident.branch || "")}</div>
-          </div>
-          <p>${esc(incident.classification.reasons.join(" "))}</p>
-          ${incident.evidenceNote ? `<p class="label">${esc(incident.evidenceNote)}</p>` : ""}
-          ${incident.classification.protectedPaths.length ? `<p>Protected: ${esc(incident.classification.protectedPaths.join(", "))}</p>` : ""}
-        </section>` : "";
-      const gates = (incident.gates || []).map((report, index) => `
-        <section class="card">
-          <h2>Gates · attempt ${index + 1} · ${report.passed ? "pass" : "fail"}</h2>
-          ${report.checks.map((check) => `
-            <div class="check">
-              <span class="${check.passed ? "pass" : "fail"}">${check.passed ? "PASS" : "FAIL"}</span>
-              <span>${esc(check.reason)}</span>
-            </div>`).join("")}
-        </section>`).join("");
-      const summary = incident.summary ? `
-        <section class="card">
-          <h2>Summary · ${esc(incident.summary.source)}</h2>
-          <p><strong>What broke.</strong> ${esc(incident.summary.whatBroke)}</p>
-          <p><strong>Likely cause.</strong> ${esc(incident.summary.likelyCause)}</p>
-          <p><strong>What the agent did.</strong> ${esc(incident.summary.whatTheAgentDid)}</p>
-          <p><strong>Gates.</strong> ${esc(incident.summary.gateResults)}</p>
-          <p><strong>Next.</strong> ${esc(incident.summary.recommendedAction)}</p>
-          ${incident.summary.note ? `<p class="label">${esc(incident.summary.note)}</p>` : ""}
-        </section>` : "";
-      const agent = incident.agent ? `
-        <section class="card">
-          <h2>Agent · ${esc(incident.agent.source)} · ${esc(incident.agent.mode)}</h2>
-          <div class="row">
-            <div><div class="label">Agent</div>${esc(incident.agent.agentId)}</div>
-            <div><div class="label">Attempts</div>${esc(incident.agent.attempts)}</div>
-            <div><div class="label">Branch</div>${esc(incident.agent.branch || "—")}</div>
-            <div><div class="label">Tokens</div>${incident.agent.usage ? esc(incident.agent.usage.totalTokens) : "—"}</div>
-            <div><div class="label">Charged</div>${formatCost(incident.agent)}</div>
-          </div>
-          ${incident.agent.prUrl ? `<p><a href="${esc(incident.agent.prUrl)}">${esc(incident.agent.prUrl)}</a>${incident.agent.source === "mock" ? " (simulated)" : ""}</p>` : ""}
-        </section>` : "";
-      const reasons = incident.reasons && incident.reasons.length ? `
-        <section class="card"><h2>Escalation</h2><p>${esc(incident.reasons.join(" "))}</p></section>` : "";
-      const error = incident.error ? `<section class="card"><h2>Error</h2><p>${esc(incident.error)}</p></section>` : "";
-      const stream = `
-        <section class="card">
-          <h2>Agent stream</h2>
-          <pre>${incident.stream.length ? incident.stream.map((event) => esc(event.kind + "  " + event.text)).join("\n") : "Waiting for events."}</pre>
-        </section>`;
-      root.innerHTML = `
-        <p class="kicker">${esc(incident.id)}</p>
-        <h1 style="font-size:22px;margin:0 0 8px">${esc(incident.title)} <span class="state ${esc(incident.state)}">${esc(incident.state)}</span></h1>
-        <div class="stepper">${steps}${terminal}</div>
-        ${classification}${agent}${gates}${reasons}${error}${summary}${stream}`;
+      const outcome = banner(incident);
+      root.innerHTML = `<div class="sheet">
+        <div class="banner ${outcome.tone}" role="status">${outcome.html}</div>
+        ${liveBlock(incident)}
+        ${stepper(incident)}
+        <h2 class="incident-title">${esc(incident.title || "Incident")}</h2>
+        <p class="incident-id">${esc(incident.id)}</p>
+        ${whatFailed(incident)}
+        ${whatAgentDid(incident)}
+        ${summaryCard(incident)}
+        ${humanReasons(incident)}
+        ${safetyChecks(incident)}
+        ${technicalDetails(incident)}
+      </div>`;
+      const details = root.querySelector("details.tech");
+      if (details) {
+        details.addEventListener("toggle", () => {
+          if (details.open) detailsOpen.add(incident.id);
+          else detailsOpen.delete(incident.id);
+        });
+      }
       if (switched) root.scrollTop = 0;
+      else {
+        root.scrollTop = panelTop;
+        [...root.querySelectorAll("pre")].forEach((node, index) => {
+          if (typeof preTops[index] === "number") node.scrollTop = preTops[index];
+        });
+      }
       renderedId = incident.id;
+      if (!TERMINAL.includes(incident.state)) armElapsed(incident.createdAt);
     }
 
-    function formatCost(agent) {
-      if (!agent.usage || typeof agent.usage.chargedCents !== "number") return "—";
-      const dollars = (agent.usage.chargedCents / 100).toFixed(2);
-      return agent.source === "mock" ? `$${dollars} simulated` : `$${dollars}`;
+    async function refresh() {
+      if (refreshRunning) {
+        refreshAgain = true;
+        return;
+      }
+      refreshRunning = true;
+      try {
+        do {
+          refreshAgain = false;
+          const [meta, data] = await Promise.all([
+            fetch("/api/meta").then((response) => response.json()),
+            fetch("/api/incidents").then((response) => response.json()),
+          ]);
+          renderMeta(meta);
+          const incidents = data.incidents || [];
+          if (!selectedId && incidents[0]) selectedId = incidents[0].id;
+          if (selectedId && !incidents.some((item) => item.id === selectedId) && incidents[0]) {
+            selectedId = incidents[0].id;
+          }
+          renderList(incidents);
+          renderDetail(incidents.find((item) => item.id === selectedId));
+        } while (refreshAgain);
+      } finally {
+        refreshRunning = false;
+      }
+    }
+
+    function refreshNow() {
+      if (refreshTimer) {
+        clearTimeout(refreshTimer);
+        refreshTimer = 0;
+      }
+      refresh().catch(() => {});
+    }
+
+    // One paint per 300ms. A live stream emits many events; reading the log on each one flickers.
+    function scheduleRefresh() {
+      if (refreshTimer) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = 0;
+        refresh().catch(() => {});
+      }, REFRESH_MS);
     }
 
     const source = new EventSource("/api/events");
-    source.addEventListener("update", () => { refresh().catch(() => {}); });
+    source.addEventListener("update", () => { scheduleRefresh(); });
     refresh().catch((error) => {
       document.getElementById("detail").textContent = String(error);
     });
