@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchNamesFromText, selectFixBranch, type ScannedBranch } from "../src/branch.js";
+import { BRANCH_CLOCK_SKEW_MS, branchNamesFromText, selectFixBranch, type ScannedBranch } from "../src/branch.js";
 
 const START = "2026-11-30T23:00:00.000Z";
 const FRESH = "2026-11-30T23:10:00.000Z";
@@ -14,7 +14,6 @@ const base = {
   incidentBranch: "ci-fail-test",
   text: "",
   scanned: [] as ScannedBranch[],
-  verifiedNames: [] as string[],
 };
 
 describe("selectFixBranch", () => {
@@ -24,7 +23,6 @@ describe("selectFixBranch", () => {
       sdkBranch: "cursor/from-sdk",
       scanned: [tip("cursor/other", FRESH, 3)],
       text: "BRANCH: cursor/other",
-      verifiedNames: ["cursor/other"],
     });
     expect(picked).toEqual({ branch: "cursor/from-sdk", source: "sdk" });
   });
@@ -70,17 +68,61 @@ describe("selectFixBranch", () => {
     expect(picked).toEqual({});
   });
 
-  it("accepts a BRANCH line only when that cursor branch was verified", () => {
+  it("accepts a BRANCH line only when the scan shows that branch is fresh and ahead", () => {
     const text = "Done.\nBRANCH: cursor/fix-jpy-discount-conversion-cfa1";
-    expect(selectFixBranch({ ...base, text, verifiedNames: [] })).toEqual({});
+    const name = "cursor/fix-jpy-discount-conversion-cfa1";
+    expect(selectFixBranch({ ...base, text })).toEqual({});
     expect(selectFixBranch({
       ...base,
       text,
-      verifiedNames: ["cursor/fix-jpy-discount-conversion-cfa1"],
-    })).toEqual({
-      branch: "cursor/fix-jpy-discount-conversion-cfa1",
-      source: "text_verified",
-    });
+      scanned: [tip(name, STALE, 2)],
+    })).toEqual({});
+    expect(selectFixBranch({
+      ...base,
+      text,
+      scanned: [tip(name, FRESH, 0)],
+    })).toEqual({});
+    expect(selectFixBranch({
+      ...base,
+      text,
+      scanned: [tip(name, FRESH, 1)],
+    })).toEqual({ branch: name, source: "text_verified" });
+  });
+
+  it("rejects a stale leftover even when the BRANCH line names it", () => {
+    expect(selectFixBranch({
+      ...base,
+      text: "BRANCH: cursor/fix-jpy-discount-conversion-cfa1",
+      scanned: [tip("cursor/fix-jpy-discount-conversion-cfa1", STALE, 3)],
+    })).toEqual({});
+  });
+
+  it("accepts a tip inside the 120s clock-skew window and rejects the boundary", () => {
+    const startMs = Date.parse(START);
+    const inside = new Date(startMs - BRANCH_CLOCK_SKEW_MS + 1).toISOString();
+    const boundary = new Date(startMs - BRANCH_CLOCK_SKEW_MS).toISOString();
+    expect(BRANCH_CLOCK_SKEW_MS).toBe(120_000);
+    expect(selectFixBranch({
+      ...base,
+      text: "BRANCH: cursor/fix-skew",
+      scanned: [tip("cursor/fix-skew", inside, 1)],
+    })).toEqual({ branch: "cursor/fix-skew", source: "text_verified" });
+    expect(selectFixBranch({
+      ...base,
+      scanned: [tip("cursor/fix-skew", inside, 1)],
+    })).toEqual({ branch: "cursor/fix-skew", source: "github_scan" });
+    expect(selectFixBranch({
+      ...base,
+      scanned: [tip("cursor/fix-skew", boundary, 1)],
+    })).toEqual({});
+  });
+
+  it("does not take the only fresh branch when BRANCH names a different one", () => {
+    expect(selectFixBranch({
+      ...base,
+      text: "BRANCH: cursor/fix-other",
+      scanned: [tip("cursor/fix-real", FRESH, 1)],
+    })).toEqual({});
   });
 
   it("does not accept a verified name the scan already showed is not ahead", () => {
@@ -88,7 +130,6 @@ describe("selectFixBranch", () => {
       ...base,
       text: "BRANCH: cursor/not-ahead",
       scanned: [tip("cursor/not-ahead", FRESH, 0)],
-      verifiedNames: ["cursor/not-ahead"],
     })).toEqual({});
   });
 
@@ -96,7 +137,7 @@ describe("selectFixBranch", () => {
     expect(selectFixBranch({
       ...base,
       text: "BRANCH: main",
-      verifiedNames: ["main"],
+      scanned: [tip("main", FRESH, 1)],
     })).toEqual({});
     expect(branchNamesFromText("BRANCH: <name>").explicit).toBeUndefined();
   });
@@ -106,16 +147,16 @@ describe("selectFixBranch", () => {
     expect(selectFixBranch({
       ...base,
       text,
-      verifiedNames: ["cursor/fix-other", "cursor/fix-named"],
+      scanned: [tip("cursor/fix-other", FRESH, 1), tip("cursor/fix-named", FRESH, 1)],
     })).toEqual({ branch: "cursor/fix-named", source: "text_verified" });
   });
 
-  it("does not fall back to a mention when the BRANCH line does not exist", () => {
+  it("does not fall back to another fresh branch when the BRANCH line is missing on GitHub", () => {
     const text = "See cursor/fix-other\nBRANCH: cursor/fix-missing";
     expect(selectFixBranch({
       ...base,
       text,
-      verifiedNames: ["cursor/fix-other"],
+      scanned: [tip("cursor/fix-other", FRESH, 1)],
     })).toEqual({});
   });
 });

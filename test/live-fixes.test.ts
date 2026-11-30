@@ -52,15 +52,18 @@ function fakeGithub(input: {
   configured?: boolean;
   branches?: CursorBranchTip[];
   existing?: string[];
+  listError?: Error;
 }): {
   client: GitHubClient;
   pulls: FixPullSpec[];
   diffs: Array<{ base: string; head: string }>;
+  promotions: Array<{ branch: string; toRef: string }>;
   listed: number;
   existed: string[];
 } {
   const pulls: FixPullSpec[] = [];
   const diffs: Array<{ base: string; head: string }> = [];
+  const promotions: Array<{ branch: string; toRef: string }> = [];
   const existed: string[] = [];
   let listed = 0;
   const client: GitHubClient = {
@@ -87,17 +90,23 @@ function fakeGithub(input: {
     async updatePullBody() {},
     async listCursorBranches() {
       listed += 1;
+      if (input.listError) throw input.listError;
       return input.branches ?? [];
     },
     async branchExists(_repoUrl, name) {
       existed.push(name);
       return (input.existing ?? []).includes(name);
     },
+    async promoteBranch(spec) {
+      promotions.push({ branch: spec.branch, toRef: spec.toRef });
+      return { sha: "f".repeat(40) };
+    },
   };
   return {
     client,
     pulls,
     diffs,
+    promotions,
     existed,
     get listed() {
       return listed;
@@ -195,6 +204,7 @@ describe("CI wait before gates", () => {
     ]);
     expect(view.stream.some((event) => event.text.startsWith("WAITING_FOR_CI"))).toBe(true);
     expect(github.diffs).toEqual([{ base: "ci-fail-test", head: "cursor/fix-quote-rounding" }]);
+    expect(github.pulls).toEqual([]);
   });
 });
 
@@ -244,18 +254,41 @@ describe("fix PR base", () => {
     expect(view.agent?.prUrl).toBe(existing);
   });
 
-  it("keeps an in-place fix on startingSha...branch and does not open a pull", async () => {
+  it("fast-forwards the incident branch only after the gates pass", async () => {
     const runtime = tempRuntime();
     const github = fakeGithub({ ci: "success" });
     runtime.github = github.client;
     const inbound = loadInbound("scenario-a.json");
+    const seen: AgentRequest[] = [];
     const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
       dryRun: false,
-      agent: async (request) => sdkResult(request, "ci-fail-lint-type"),
+      agent: async (request) => {
+        seen.push(request);
+        return sdkResult(request, "cursor/fix-lint-type");
+      },
     });
+    expect(seen[0]?.workOnCurrentBranch).toBe(false);
     expect(github.pulls).toEqual([]);
-    expect(github.diffs).toEqual([{ base: SHA_A, head: "ci-fail-lint-type" }]);
+    expect(github.diffs).toEqual([{ base: "ci-fail-lint-type", head: "cursor/fix-lint-type" }]);
+    expect(github.promotions).toEqual([{ branch: "ci-fail-lint-type", toRef: "cursor/fix-lint-type" }]);
     expect(view.state).toBe("AUTO_FIXED");
+    expect(view.stream.some((event) => event.text.includes("Fast-forwarded ci-fail-lint-type"))).toBe(true);
+  });
+
+  it("does not fast-forward when the gates fail", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({ ci: "pending", note: "CI did not finish within 300s" });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-a.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, "cursor/fix-lint-type"),
+    });
+    expect(github.promotions).toEqual([]);
+    expect(view.state).toBe("ESCALATED");
+  });
+
+  it("kept the compare helper for an in-place range", async () => {
     expect(promotionCompareBase({
       incidentBranch: "ci-fail-test",
       incidentSha: SHA_B,
@@ -283,7 +316,8 @@ describe("fix PR base", () => {
       },
     );
     expect(prompt).toContain("Do not open a pull request");
-    expect(prompt).toContain("against ci-fail-test");
+    expect(prompt).toContain("whose name starts with cursor/");
+    expect(prompt).toContain("promotes it to ci-fail-test only if its checks pass");
     expect(prompt).toContain("BRANCH: <name>");
     expect(buildShrinkPrompt({ passed: false, checks: [] })).toContain("BRANCH: <name>");
   });
@@ -356,12 +390,12 @@ describe("pushed branch when the SDK omits it", () => {
     expect(github.existed).toEqual([]);
   });
 
-  it("accepts a BRANCH line only after GitHub confirms the branch", async () => {
+  it("accepts a BRANCH line only when the scan already lists that fresh branch", async () => {
     const runtime = tempRuntime();
+    const name = "cursor/fix-jpy-discount-conversion-cfa1";
     const github = fakeGithub({
       ci: "success",
-      branches: [],
-      existing: ["cursor/fix-jpy-discount-conversion-cfa1"],
+      branches: [{ name, committedAt: FRESH, aheadBy: 1 }],
     });
     runtime.github = github.client;
     const inbound = loadInbound("scenario-b.json");
@@ -370,10 +404,43 @@ describe("pushed branch when the SDK omits it", () => {
       dryRun: false,
       agent: async (request) => sdkResult(request, undefined, undefined, text),
     });
-    expect(github.existed).toEqual(["cursor/fix-jpy-discount-conversion-cfa1"]);
-    expect(view.agent?.branch).toBe("cursor/fix-jpy-discount-conversion-cfa1");
+    expect(github.existed).toEqual([]);
+    expect(view.agent?.branch).toBe(name);
     expect(view.agent?.branchSource).toBe("text_verified");
     expect(view.state).toBe("PR_OPEN");
+  });
+
+  it("rejects a stale scanned branch named in the BRANCH line", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({
+      ci: "success",
+      branches: [{ name: "cursor/fix-jpy-discount-conversion-cfa1", committedAt: STALE, aheadBy: 2 }],
+    });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-b.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined, undefined, "BRANCH: cursor/fix-jpy-discount-conversion-cfa1"),
+    });
+    expect(view.state).toBe("ESCALATED");
+    expect(view.agent?.branch).toBeUndefined();
+    expect(github.pulls).toEqual([]);
+    expect(view.reasons).toContain("Agent did not push a fix branch distinct from the incident branch.");
+  });
+
+  it("puts a GitHub scan failure in the escalation reason", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({ ci: "success", listError: new Error("GitHub compare 503") });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-b.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined, undefined, "BRANCH: cursor/fix-jpy-discount-conversion-cfa1"),
+    });
+    expect(view.state).toBe("ESCALATED");
+    expect(view.reasons).toContain("Branch scan failed: GitHub compare 503");
+    expect(view.reasons.join(" ")).not.toContain("did not push a fix branch");
+    expect(github.pulls).toEqual([]);
   });
 
   it("does not trust a branch name that GitHub does not have", async () => {

@@ -6,7 +6,7 @@ import type { AppConfig } from "./config.js";
 import { classify, emptyEvidence } from "./classifier.js";
 import { buildDiagnosisPrompt, buildFixPrompt, buildShrinkPrompt } from "./prompt.js";
 import { canAskForSmallerDiff, evaluateGates, failedReasons } from "./gates.js";
-import { branchNamesFromText, selectFixBranch, type ScannedBranch } from "./branch.js";
+import { selectFixBranch, type ScannedBranch } from "./branch.js";
 import { runReleaseAgent } from "./agent.js";
 import type { AgentClient, AgentHooks, AgentRequest } from "./agent-request.js";
 import { summarizeIncident, summaryToMarkdown } from "./summarize.js";
@@ -168,8 +168,9 @@ export async function runIncident(
       branchName: resolved.branch,
       // @cursor/sdk 1.5.0 has no PR base field. autoCreatePR would open against
       // the default branch, so the orchestrator opens or retargets the pull.
+      // The agent always pushes its own branch. Promotion happens after the gates.
       autoCreatePR: false,
-      workOnCurrentBranch: classification.policy === "auto_fix_branch",
+      workOnCurrentBranch: false,
       category: classification.category,
       mockBehavior: options.mockBehavior,
       streamDelayMs: runtime.config.mockStreamDelayMs,
@@ -224,19 +225,24 @@ export async function runIncident(
     }
 
     let prError: string | undefined;
-    const resolveBranch = (current: AgentResult): Promise<AgentResult> =>
-      resolvePushedBranch(runtime, resolved, classification.policy, current, runStartedAt, emit);
-    const align = async (current: AgentResult): Promise<AgentResult> => {
-      if (classification.policy !== "open_fix_pr" || current.source !== "sdk") return current;
-      const aligned = await alignFixPull(runtime, resolved, current, emit);
-      prError = aligned.error;
-      return aligned.result;
+    const resolveBranch = async (current: AgentResult): Promise<AgentResult> => {
+      const picked = await resolvePushedBranch(runtime, resolved, classification.policy, current, runStartedAt, emit);
+      if (picked.scanError) {
+        prError = picked.scanError;
+      } else if (
+        classification.policy === "open_fix_pr" &&
+        picked.result.source === "sdk" &&
+        !picked.result.branch
+      ) {
+        prError = "Agent did not push a fix branch distinct from the incident branch.";
+      }
+      return picked.result;
     };
 
     result = await resolveBranch(result);
-    result = await align(result);
     let report = await recordGates(runtime, move, incidentId, resolved, result, baseRequest.workOnCurrentBranch, attempt);
     if (!report.passed && canAskForSmallerDiff(report)) {
+      prError = undefined;
       attempt = 2;
       move("AGENT_RUNNING", {
         attempt,
@@ -260,8 +266,17 @@ export async function runIncident(
         return mustView(runtime, incidentId);
       }
       result = await resolveBranch(result);
-      result = await align(result);
       report = await recordGates(runtime, move, incidentId, resolved, result, baseRequest.workOnCurrentBranch, attempt);
+    }
+
+    if (report.passed && !prError && result.source === "sdk") {
+      if (classification.policy === "open_fix_pr") {
+        const aligned = await alignFixPull(runtime, resolved, result, emit);
+        prError = aligned.error;
+        result = aligned.result;
+      } else if (classification.policy === "auto_fix_branch") {
+        prError = await promoteFixBranch(runtime, resolved, result, emit);
+      }
     }
 
     const reasons = [
@@ -365,9 +380,9 @@ async function recordGates(
 }
 
 /**
- * In-place fixes compare `startingSha...branch` so the rest of a long feature
- * branch is not scored. A fix PR compares the agent branch to the incident
- * branch, never to the repository default.
+ * Gates compare the agent branch to the incident branch, never to the
+ * repository default. `startingSha...branch` remains when the agent committed
+ * on the incident branch itself.
  */
 export function promotionCompareBase(input: {
   incidentBranch: string;
@@ -401,9 +416,9 @@ function gateRefs(
 
 /**
  * The SDK branch wins. When `git.branches` is empty (autoCreatePR false),
- * pick a `cursor/` branch that landed after the run started and is ahead of
- * the incident branch. A name from the agent's text is used only after GitHub
- * confirms the branch exists.
+ * pick a `cursor/` branch the scan proved is strictly ahead of the incident
+ * branch and fresh. A `BRANCH:` line is accepted only when it names that
+ * kind of scan hit. A failed scan is reported; the text is not a fallback.
  */
 async function resolvePushedBranch(
   runtime: Runtime,
@@ -412,10 +427,10 @@ async function resolvePushedBranch(
   result: AgentResult,
   runStartedAt: string,
   emit: (text: string) => void,
-): Promise<AgentResult> {
-  if (result.source !== "sdk") return result;
-  if (result.branch) return { ...result, branchSource: "sdk" };
-  if (policy !== "open_fix_pr" || !runtime.github.configured) return result;
+): Promise<{ result: AgentResult; scanError?: string }> {
+  if (result.source !== "sdk") return { result };
+  if (result.branch) return { result: { ...result, branchSource: "sdk" } };
+  if (policy !== "open_fix_pr" || !runtime.github.configured) return { result };
 
   let scanned: ScannedBranch[] = [];
   try {
@@ -424,7 +439,9 @@ async function resolvePushedBranch(
       aheadOf: inbound.branch,
     });
   } catch (error) {
-    emit(`branch scan failed: ${error instanceof Error ? error.message : String(error)}`);
+    const scanError = `Branch scan failed: ${error instanceof Error ? error.message : String(error)}`;
+    emit(scanError);
+    return { result, scanError };
   }
 
   const choice = selectFixBranch({
@@ -433,51 +450,42 @@ async function resolvePushedBranch(
     incidentBranch: inbound.branch,
     text: result.text,
     scanned,
-    verifiedNames: [],
   });
-  if (choice.branch && choice.source) return withBranch(result, choice.branch, choice.source, emit);
+  if (!choice.branch || !choice.source) return { result };
+  return { result: withBranch(result, choice.branch, choice.source, emit) };
+}
 
-  const names = branchNamesFromText(result.text);
-  const verified: string[] = [];
-  const known = new Set(scanned.map((branch) => branch.name));
-  for (const name of uniqueNames([names.explicit, ...names.mentioned])) {
-    if (!name.startsWith("cursor/")) continue;
-    if (known.has(name)) {
-      verified.push(name);
-      continue;
-    }
-    try {
-      if (await runtime.github.branchExists(inbound.repoUrl, name)) verified.push(name);
-    } catch (error) {
-      emit(`branch check failed for ${name}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+async function promoteFixBranch(
+  runtime: Runtime,
+  inbound: InboundIncident,
+  result: AgentResult,
+  emit: (text: string) => void,
+): Promise<string | undefined> {
+  if (!result.branch || result.branch === inbound.branch) {
+    return "Agent did not push a fix branch to promote.";
   }
-
-  const verifiedChoice = selectFixBranch({
-    runStartedAt,
-    incidentBranch: inbound.branch,
-    text: result.text,
-    scanned,
-    verifiedNames: verified,
-  });
-  if (!verifiedChoice.branch || !verifiedChoice.source) return result;
-  return withBranch(result, verifiedChoice.branch, verifiedChoice.source, emit);
+  if (inbound.branch === "unknown") {
+    return "Incident branch is unknown, so the fix was not fast-forwarded.";
+  }
+  if (!runtime.github.configured) {
+    return "GITHUB_TOKEN is not set, so the fix was not fast-forwarded onto the incident branch.";
+  }
+  try {
+    const moved = await runtime.github.promoteBranch({
+      repoUrl: inbound.repoUrl,
+      branch: inbound.branch,
+      toRef: result.branch,
+    });
+    emit(`Fast-forwarded ${inbound.branch} to ${moved.sha.slice(0, 7)} (${result.branch})`);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 function withBranch(result: AgentResult, branch: string, source: BranchSource, emit: (text: string) => void): AgentResult {
   if (source !== "sdk") emit(`branch ${branch} via ${source}`);
   return { ...result, branch, branchSource: source };
-}
-
-function uniqueNames(names: Array<string | undefined>): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const name of names) {
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    out.push(name);
-  }
-  return out;
 }
 
 async function alignFixPull(

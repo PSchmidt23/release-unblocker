@@ -5,17 +5,26 @@ import type { BranchSource } from "./types.js";
  * `git.branches` list is empty.
  *
  * 1. An SDK branch is used as-is.
- * 2. Otherwise a `cursor/` branch whose tip is newer than the run start and
- *    ahead of the incident branch. Several matches prefer the name in the
- *    agent's text.
- * 3. Otherwise a `cursor/` name parsed from that text, and only if GitHub
- *    already confirmed it exists. Text alone is never a branch. A name the
- *    scan already showed is not ahead of the incident branch is skipped.
+ * 2. Otherwise a `cursor/` branch from the GitHub scan whose tip is ahead of
+ *    the incident branch (not diverged) and newer than the run start, allowing
+ *    {@link BRANCH_CLOCK_SKEW_MS} for a slow committer clock. Several matches
+ *    prefer a `cursor/` name mentioned in the agent's text.
+ * 3. A `BRANCH:` line is accepted only when that same scan already proved the
+ *    name is fresh and strictly ahead. If the line names a different branch,
+ *    nothing is chosen. Text is never a substitute for the scan.
  */
+
+/**
+ * A committer clock this far before the run start is still treated as fresh.
+ * The comparison is `commit > start - BRANCH_CLOCK_SKEW_MS` (120s).
+ */
+export const BRANCH_CLOCK_SKEW_MS = 120_000;
+
 export interface ScannedBranch {
   name: string;
   /** ISO-8601 committer date of the branch tip. */
   committedAt: string;
+  /** Commits strictly ahead of the incident branch. Zero when diverged or behind. */
   aheadBy: number;
 }
 
@@ -58,69 +67,56 @@ export function selectFixBranch(input: {
   incidentBranch: string;
   text: string;
   scanned: readonly ScannedBranch[];
-  /** Names from the agent text that GitHub confirmed exist. */
-  verifiedNames: readonly string[];
 }): { branch?: string; source?: BranchSource } {
   const sdkBranch = input.sdkBranch?.trim();
   if (sdkBranch) return { branch: sdkBranch, source: "sdk" };
 
   const names = branchNamesFromText(input.text);
-  const fresh = input.scanned.filter((branch) =>
-    branch.name.startsWith("cursor/") &&
-    branch.name !== input.incidentBranch &&
-    isBranchName(branch.name) &&
-    branch.aheadBy > 0 &&
-    isAfter(branch.committedAt, input.runStartedAt),
-  );
+  const fresh = input.scanned.filter((branch) => freshCandidate(branch, input.incidentBranch, input.runStartedAt));
+
+  // A BRANCH: line is trusted only when the scan already lists that name as fresh.
+  // A line that names something else is a conflict, not a hint to take the scan's pick.
+  if (names.explicit) {
+    if (!acceptableTextName(names.explicit, input.incidentBranch, input.runStartedAt, input.scanned)) return {};
+    return { branch: names.explicit, source: "text_verified" };
+  }
 
   const only = fresh[0];
   if (fresh.length === 1 && only) return { branch: only.name, source: "github_scan" };
   if (fresh.length > 1) {
-    const preferred = preferNamed(fresh.map((branch) => branch.name), names);
-    if (preferred) return { branch: preferred, source: "github_scan" };
+    const hits = fresh.filter((branch) => names.mentioned.includes(branch.name));
+    const named = hits[0];
+    if (hits.length === 1 && named) return { branch: named.name, source: "github_scan" };
   }
-
-  const verified = new Set(input.verifiedNames);
-  if (names.explicit) {
-    if (acceptableTextName(names.explicit, input.incidentBranch, verified, input.scanned)) {
-      return { branch: names.explicit, source: "text_verified" };
-    }
-    return {};
-  }
-  const mentioned = names.mentioned.filter((name) =>
-    acceptableTextName(name, input.incidentBranch, verified, input.scanned),
-  );
-  const mentionedOnly = mentioned[0];
-  if (mentioned.length === 1 && mentionedOnly) return { branch: mentionedOnly, source: "text_verified" };
   return {};
 }
 
-function preferNamed(matches: string[], names: TextBranchNames): string | undefined {
-  if (names.explicit && matches.includes(names.explicit)) return names.explicit;
-  const hits = matches.filter((name) => names.mentioned.includes(name));
-  return hits.length === 1 ? hits[0] : undefined;
+function freshCandidate(branch: ScannedBranch, incidentBranch: string, runStartedAt: string): boolean {
+  return (
+    branch.name.startsWith("cursor/") &&
+    branch.name !== incidentBranch &&
+    isBranchName(branch.name) &&
+    branch.aheadBy > 0 &&
+    isAfter(branch.committedAt, runStartedAt)
+  );
 }
 
 function acceptableTextName(
   name: string,
   incidentBranch: string,
-  verified: Set<string>,
+  runStartedAt: string,
   scanned: readonly ScannedBranch[],
 ): boolean {
-  if (!name.startsWith("cursor/") || name === incidentBranch || !isBranchName(name) || !verified.has(name)) {
-    return false;
-  }
-  // Existence is required. When the scan already measured this tip, a branch
-  // that is not ahead of the incident branch is not a fix.
   const seen = scanned.find((branch) => branch.name === name);
-  return !seen || seen.aheadBy > 0;
+  if (!seen) return false;
+  return freshCandidate(seen, incidentBranch, runStartedAt);
 }
 
 function isAfter(committedAt: string, runStartedAt: string): boolean {
   const commit = Date.parse(committedAt);
   const start = Date.parse(runStartedAt);
   if (Number.isNaN(commit) || Number.isNaN(start)) return false;
-  return commit > start;
+  return commit > start - BRANCH_CLOCK_SKEW_MS;
 }
 
 function cleanRef(value: string): string | undefined {
