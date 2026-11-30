@@ -43,7 +43,7 @@ describe("state machine", () => {
     expect(viewA.classification?.policy).toBe("auto_fix_branch");
     expect(viewA.agent?.mode).toBe("agent");
     expect(viewA.agent?.source).toBe("mock");
-    expect(viewA.agent?.branch).toBe("ci-fail-lint-type");
+    expect(viewA.agent?.branch).toBe("cursor/fix-lint-type");
     expect(viewA.gates).toHaveLength(1);
     expect(viewA.gates[0]?.passed).toBe(true);
     expect(viewA.summary?.source).toBe("template");

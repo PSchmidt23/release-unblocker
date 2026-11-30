@@ -71,7 +71,7 @@ function scriptedResult(req: AgentRequest): Pick<AgentResult, "text" | "branch" 
   }
   return {
     text: "Reproduced CI on ci-fail-lint-type. ESLint reports 'randomUUID' is defined but never used in src/pricing/currency.ts. tsc reports parseRate returns { num: bigint; den: bigint } where a number is declared. The 36 tests passed. Removed the unused import and corrected the return type. Checks are green.",
-    branch: req.branchName,
+    branch: "cursor/fix-lint-type",
     mockDiff: [lintFix],
     mockCi: "success",
   };

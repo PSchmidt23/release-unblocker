@@ -6,6 +6,8 @@ export interface AgentDiff {
   ci: CiConclusion;
   /** Present when the bounded CI wait expires while the commit is still pending. */
   note?: string;
+  /** Commit the diff and the CI wait were both evaluated against. */
+  headSha?: string;
 }
 
 export interface CiPendingInfo {
@@ -24,6 +26,11 @@ export interface FixPullSpec {
   body: string;
   /** When the agent already opened a PR, retarget it instead of creating another. */
   existingPrUrl?: string;
+  /**
+   * Commit the gates checked. The pull request is opened only when `head`
+   * still points at this commit.
+   */
+  toRef?: string;
 }
 
 export interface FixPull {
@@ -31,6 +38,9 @@ export interface FixPull {
   number: number;
   base: string;
   action: "created" | "retargeted" | "unchanged";
+  /** Set when the open pull request does not point at the commit the gates checked. */
+  movedFrom?: string;
+  headNow?: string;
 }
 
 /** A `cursor/` branch tip. The caller decides which one the agent pushed. */
@@ -38,7 +48,10 @@ export interface CursorBranchTip {
   name: string;
   /** ISO-8601 committer date of the tip, author date when committer is missing. */
   committedAt: string;
-  /** Commits this branch is ahead of `aheadOf`. Zero when the compare failed. */
+  /**
+   * Commits this branch is strictly ahead of `aheadOf` (`status === "ahead"`
+   * and `behind_by === 0`). Zero when the branch is diverged, behind, or missing.
+   */
   aheadBy: number;
 }
 
@@ -59,11 +72,17 @@ export interface GitHubClient {
   updatePullBody(prUrl: string, body: string): Promise<void>;
   /**
    * `cursor/` branches on the repo, each with its tip date and how far it is
-   * ahead of `aheadOf`. A missing ref list is an empty result. Other errors throw.
+   * strictly ahead of `aheadOf`. A missing ref list is an empty result.
+   * A 404 on one branch is skipped. Any other GitHub error throws.
    */
   listCursorBranches(input: { repoUrl: string; aheadOf: string }): Promise<CursorBranchTip[]>;
   /** True when GitHub has the branch. A 404 is false. Other errors throw. */
   branchExists(repoUrl: string, name: string): Promise<boolean>;
+  /**
+   * Fast-forward `branch` to `toRef`. `force: false`, so GitHub refuses when
+   * the branch has moved. Needs contents:write on the token.
+   */
+  promoteBranch(input: { repoUrl: string; branch: string; toRef: string }): Promise<{ sha: string }>;
 }
 
 export interface GitHubOptions {
@@ -209,17 +228,17 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
 
     async loadAgentDiff({ repoUrl, base, head, wait, onCiPending }) {
       const repo = requireRepo(repoUrl);
-      const comparePath = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
+      const headSha = isCommitSha(head) ? head : await resolveCommitSha(get, repo, head);
+      const comparePath = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(headSha)}`;
       const compareResponse = await get(comparePath);
       if (!compareResponse.ok) {
-        throw new Error(`GitHub compare ${compareResponse.status} for ${base}...${head}`);
+        throw new Error(`GitHub compare ${compareResponse.status} for ${base}...${headSha}`);
       }
       const files = filesFromCompare(await compareResponse.json());
-      const ciRef = isCommitSha(head) ? head : await resolveCommitSha(get, repo, head);
       const ci = await waitForCommitCi({
         get,
         repo,
-        ref: ciRef,
+        ref: headSha,
         wait: wait !== false,
         intervalMs: options.ciWaitIntervalMs,
         timeoutMs: options.ciWaitTimeoutMs,
@@ -227,7 +246,7 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
         now,
         onCiPending,
       });
-      return { files, ci: ci.ci, note: ci.note };
+      return { files, ci: ci.ci, note: ci.note, headSha };
     },
 
     async ensureFixPull(spec) {
@@ -235,11 +254,19 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
       if (spec.head === spec.base) {
         throw new Error(`Refusing to open a pull request with head and base both ${spec.base}.`);
       }
+      if (spec.toRef) {
+        const tip = isCommitSha(spec.head) ? spec.head : await resolveCommitSha(get, repo, spec.head);
+        if (tip !== spec.toRef) {
+          throw new Error(
+            `Refusing to open a pull request: ${spec.head} is ${tip}, but the gates checked ${spec.toRef}.`,
+          );
+        }
+      }
       if (spec.existingPrUrl) {
-        return retargetPull(get, send, spec.existingPrUrl, spec.base);
+        return finishPull(get, await retargetPull(get, send, spec.existingPrUrl, spec.base), spec.toRef);
       }
       const existing = await findOpenPull(get, repo, spec.head);
-      if (existing) return retargetPull(get, send, existing.url, spec.base);
+      if (existing) return finishPull(get, await retargetPull(get, send, existing.url, spec.base), spec.toRef);
       const created = await send(`/repos/${repo.owner}/${repo.repo}/pulls`, "POST", {
         title: spec.title.slice(0, 240),
         head: spec.head,
@@ -248,15 +275,17 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
       });
       if (created.status === 422) {
         const again = await findOpenPull(get, repo, spec.head);
-        if (again) return retargetPull(get, send, again.url, spec.base);
+        if (again) return finishPull(get, await retargetPull(get, send, again.url, spec.base), spec.toRef);
       }
       if (!created.ok) {
         throw new Error(`GitHub pull create ${created.status}${await errorSuffix(created)}`);
       }
       const pull = asPull(await created.json());
       if (!pull) throw new Error("GitHub pull create returned no pull URL");
-      if (pull.base !== spec.base) return retargetPull(get, send, pull.url, spec.base);
-      return { ...pull, action: "created" };
+      if (pull.base !== spec.base) {
+        return finishPull(get, await retargetPull(get, send, pull.url, spec.base), spec.toRef);
+      }
+      return finishPull(get, { ...pull, action: "created" }, spec.toRef);
     },
 
     async updatePullBody(prUrl, body) {
@@ -296,6 +325,23 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
       }
       return true;
     },
+
+    async promoteBranch({ repoUrl, branch, toRef }) {
+      const repo = requireRepo(repoUrl);
+      const sha = isCommitSha(toRef) ? toRef : await resolveCommitSha(get, repo, toRef);
+      if (!isCommitSha(sha)) {
+        throw new Error(`GitHub did not resolve ${toRef} to a commit.`);
+      }
+      const ref = branch.split("/").map((part) => encodeURIComponent(part)).join("/");
+      const response = await send(`/repos/${repo.owner}/${repo.repo}/git/refs/heads/${ref}`, "PATCH", {
+        sha,
+        force: false,
+      });
+      if (!response.ok) {
+        throw new Error(`GitHub fast-forward ${response.status}${await errorSuffix(response)}`);
+      }
+      return { sha };
+    },
   };
 }
 
@@ -322,20 +368,19 @@ async function readCommitterDate(
   repo: { owner: string; repo: string },
   sha: string,
 ): Promise<string | undefined> {
-  try {
-    const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(sha)}`);
-    if (!response.ok) return undefined;
-    const body = (await response.json()) as {
-      commit?: { committer?: { date?: unknown }; author?: { date?: unknown } };
-    };
-    const committer = body.commit?.committer?.date;
-    const author = body.commit?.author?.date;
-    if (typeof committer === "string" && committer) return committer;
-    if (typeof author === "string" && author) return author;
-    return undefined;
-  } catch {
-    return undefined;
+  const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(sha)}`);
+  if (response.status === 404) return undefined;
+  if (!response.ok) {
+    throw new Error(`GitHub commit ${response.status} for ${sha}${await errorSuffix(response)}`);
   }
+  const body = (await response.json()) as {
+    commit?: { committer?: { date?: unknown }; author?: { date?: unknown } };
+  };
+  const committer = body.commit?.committer?.date;
+  const author = body.commit?.author?.date;
+  if (typeof committer === "string" && committer) return committer;
+  if (typeof author === "string" && author) return author;
+  return undefined;
 }
 
 async function readAheadBy(
@@ -344,15 +389,16 @@ async function readAheadBy(
   base: string,
   head: string,
 ): Promise<number> {
-  try {
-    const path = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
-    const response = await get(path);
-    if (!response.ok) return 0;
-    const body = (await response.json()) as { ahead_by?: unknown };
-    return typeof body.ahead_by === "number" && body.ahead_by > 0 ? body.ahead_by : 0;
-  } catch {
-    return 0;
+  const path = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
+  const response = await get(path);
+  if (response.status === 404) return 0;
+  if (!response.ok) {
+    throw new Error(`GitHub compare ${response.status} for ${base}...${head}${await errorSuffix(response)}`);
   }
+  const body = (await response.json()) as { status?: unknown; ahead_by?: unknown; behind_by?: unknown };
+  // "diverged" can be 2 ahead and 1 behind. That is not a clean fix on the incident branch.
+  if (body.status !== "ahead" || body.behind_by !== 0) return 0;
+  return typeof body.ahead_by === "number" && body.ahead_by > 0 ? body.ahead_by : 0;
 }
 
 function requireRepo(repoUrl: string): { owner: string; repo: string } {
@@ -406,14 +452,15 @@ async function resolveCommitSha(
   repo: { owner: string; repo: string },
   ref: string,
 ): Promise<string> {
-  try {
-    const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(ref)}`);
-    if (!response.ok) return ref;
-    const body = (await response.json()) as { sha?: unknown };
-    return typeof body.sha === "string" && body.sha ? body.sha : ref;
-  } catch {
-    return ref;
+  const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(ref)}`);
+  if (!response.ok) {
+    throw new Error(`GitHub commit ${response.status} for ${ref}${await errorSuffix(response)}`);
   }
+  const body = (await response.json()) as { sha?: unknown };
+  if (typeof body.sha !== "string" || !body.sha) {
+    throw new Error(`GitHub commit for ${ref} returned no sha`);
+  }
+  return body.sha;
 }
 
 /**
@@ -511,17 +558,45 @@ interface PullRef {
   url: string;
   number: number;
   base: string;
+  headSha?: string;
 }
 
 function asPull(value: unknown): PullRef | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const row = value as { html_url?: unknown; number?: unknown; base?: { ref?: unknown } };
+  const row = value as { html_url?: unknown; number?: unknown; base?: { ref?: unknown }; head?: { sha?: unknown } };
   if (typeof row.html_url !== "string" || typeof row.number !== "number") return undefined;
   return {
     url: row.html_url,
     number: row.number,
     base: typeof row.base?.ref === "string" ? row.base.ref : "",
+    headSha: typeof row.head?.sha === "string" ? row.head.sha : undefined,
   };
+}
+
+async function finishPull(
+  get: (path: string) => Promise<Response>,
+  pull: FixPull,
+  expected: string | undefined,
+): Promise<FixPull> {
+  if (!expected) return pull;
+  const parsed = parsePullNumber(pull.url);
+  if (!parsed) return { ...pull, movedFrom: expected, headNow: "unknown" };
+  let response: Response;
+  try {
+    response = await get(`/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}`);
+  } catch {
+    return { ...pull, movedFrom: expected, headNow: "unknown" };
+  }
+  if (!response.ok) return { ...pull, movedFrom: expected, headNow: "unknown" };
+  let current: PullRef | undefined;
+  try {
+    current = asPull(await response.json());
+  } catch {
+    return { ...pull, movedFrom: expected, headNow: "unknown" };
+  }
+  const headNow = current?.headSha ?? "unknown";
+  if (headNow !== expected) return { ...pull, movedFrom: expected, headNow };
+  return pull;
 }
 
 async function findOpenPull(

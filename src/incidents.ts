@@ -144,6 +144,7 @@ export function agentDetail(result: AgentResult, attempt: number): Record<string
     mode: result.mode,
     branch: result.branch,
     branchSource: result.branchSource,
+    gatedSha: result.gatedSha,
     prUrl: result.prUrl,
     attempt,
     usage: result.usage,

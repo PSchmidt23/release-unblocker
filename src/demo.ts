@@ -1,12 +1,22 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadConfig } from "./config.js";
 import { AuditLog } from "./audit.js";
 import { EventHub } from "./hub.js";
 import { createGitHubClient } from "./github.js";
-import { acceptIncident, createRuntime, runIncident } from "./orchestrator.js";
+import { findIncident } from "./incidents.js";
+import { acceptIncident, createRuntime, runIncident, type Runtime } from "./orchestrator.js";
 import { parseInbound, signGithubBody } from "./webhook.js";
-import type { IncidentView } from "./types.js";
+import { isTerminal, type IncidentView, type InboundIncident } from "./types.js";
+
+/** How often the CLI asks the server how the incident is doing. */
+export const DEMO_POLL_INTERVAL_MS = 2_000;
+/** Stop waiting and say so. A cloud agent plus CI can run well past Node's 5 minute header timeout. */
+export const DEMO_WAIT_TIMEOUT_MS = 20 * 60 * 1000;
+/** A single dropped response is not the end of a long run. */
+export const DEMO_POLL_FAILURES = 5;
+/** Print a heartbeat while the agent or CI is still working. */
+export const DEMO_PROGRESS_MS = 30_000;
 
 const SCENARIOS = {
   A: "scenario-a.json",
@@ -53,15 +63,25 @@ async function runInline(raw: Buffer, forceDry: boolean): Promise<IncidentView> 
   if (parsed.type !== "incident") {
     throw new Error(parsed.type === "ignored" ? `ignored: ${parsed.reason}` : parsed.error);
   }
-  const accepted = acceptIncident(runtime, parsed.inbound);
+  return takeInlineIncident(runtime, parsed.inbound, { dryRun: forceDry || config.dryRunDefault });
+}
+
+/** A duplicate is the incident already on disk. It is not run again. */
+export async function takeInlineIncident(
+  runtime: Runtime,
+  inbound: InboundIncident,
+  options: { dryRun: boolean },
+): Promise<IncidentView> {
+  const accepted = acceptIncident(runtime, inbound);
   if (accepted.duplicate) {
     console.log(
-      `duplicate of ${accepted.incidentId} (delete ${config.auditPath} or pass --rerun to start a fresh incident)`,
+      `duplicate of ${accepted.incidentId} (delete ${runtime.config.auditPath} or pass --rerun to start a fresh incident)`,
     );
+    const existing = findIncident(runtime.audit.readAll(), accepted.incidentId);
+    if (!existing) throw new Error(`duplicate ${accepted.incidentId} is missing from the audit log`);
+    return existing;
   }
-  return runIncident(runtime, accepted.incidentId, parsed.inbound, {
-    dryRun: forceDry || config.dryRunDefault,
-  });
+  return runIncident(runtime, accepted.incidentId, inbound, options);
 }
 
 async function postToServer(raw: Buffer, forceDry: boolean): Promise<IncidentView> {
@@ -72,32 +92,96 @@ async function postToServer(raw: Buffer, forceDry: boolean): Promise<IncidentVie
   if (forceDry) headers["X-Dry-Run"] = "1";
   let response: Response;
   try {
-    response = await fetch(`${base}/webhook?wait=1`, { method: "POST", headers, body: raw });
+    // Do not use ?wait=1. Node's fetch cancels a request that sends no headers for 300s,
+    // and a live agent plus CI often takes longer than that.
+    response = await fetch(`${base}/webhook`, { method: "POST", headers, body: raw });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Could not reach ${base} (${message}). Start it with npm start, or rerun with --inline.`);
   }
   const payload = (await response.json()) as {
-    incident?: IncidentView;
     incidentId?: string;
     duplicate?: boolean;
     error?: string;
     reason?: string;
   };
-  if (!response.ok) {
+  if (!response.ok || !payload.incidentId) {
     throw new Error(payload.error ?? payload.reason ?? `webhook returned ${response.status}`);
   }
-  if (payload.incident) return payload.incident;
-  if (payload.duplicate && payload.incidentId) {
-    const existing = await fetch(`${base}/api/incidents/${encodeURIComponent(payload.incidentId)}`);
-    const body = (await existing.json()) as { incident?: IncidentView; error?: string };
-    if (!existing.ok || !body.incident) {
-      throw new Error(body.error ?? `duplicate ${payload.incidentId} could not be loaded`);
-    }
+  if (payload.duplicate) {
     console.log(`duplicate of ${payload.incidentId}; no second agent was launched. Pass --rerun to start a fresh incident.`);
-    return body.incident;
   }
-  throw new Error(payload.error ?? payload.reason ?? `webhook returned ${response.status}`);
+  return pollIncident(base, payload.incidentId);
+}
+
+export async function pollIncident(
+  base: string,
+  id: string,
+  options?: {
+    intervalMs?: number;
+    timeoutMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+    now?: () => number;
+  },
+): Promise<IncidentView> {
+  const intervalMs = options?.intervalMs ?? DEMO_POLL_INTERVAL_MS;
+  const timeoutMs = options?.timeoutMs ?? DEMO_WAIT_TIMEOUT_MS;
+  const sleep = options?.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const now = options?.now ?? Date.now;
+  const started = now();
+  let last = "";
+  let lastProgress = started;
+  let failures = 0;
+  const giveUp = async (message: string): Promise<void> => {
+    failures += 1;
+    if (failures >= DEMO_POLL_FAILURES) {
+      throw new Error(`Stopped reading incident ${id} after ${DEMO_POLL_FAILURES} failed checks. Last error: ${message}`);
+    }
+    await sleep(intervalMs);
+  };
+  for (;;) {
+    if (now() - started > timeoutMs) {
+      const seconds = Math.round(timeoutMs / 1000);
+      throw new Error(
+        `Stopped waiting for ${id} after ${seconds}s. The incident is still running on the server. Open the dashboard to watch it.`,
+      );
+    }
+    let response: Response;
+    try {
+      response = await fetch(`${base}/api/incidents/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10_000) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await giveUp(`Could not read incident ${id} (${message}).`);
+      continue;
+    }
+    if (response.status === 404) {
+      throw new Error(`Incident ${id} was not found.`);
+    }
+    let body: { incident?: IncidentView; error?: string };
+    try {
+      body = (await response.json()) as { incident?: IncidentView; error?: string };
+    } catch {
+      await giveUp(`Incident ${id} returned a response that was not JSON.`);
+      continue;
+    }
+    if (!response.ok || !body.incident) {
+      await giveUp(body.error ?? `Incident ${id} could not be loaded (${response.status}).`);
+      continue;
+    }
+    failures = 0;
+    if (body.incident.state !== last) {
+      last = body.incident.state;
+      console.log(`  … ${last}`);
+    }
+    const working = body.incident.state === "AGENT_RUNNING" || body.incident.state === "WAITING_FOR_CI";
+    if (working && now() - lastProgress >= DEMO_PROGRESS_MS) {
+      const seconds = Math.round((now() - started) / 1000);
+      console.log(`  … still ${body.incident.state} after ${seconds}s`);
+      lastProgress = now();
+    }
+    if (isTerminal(body.incident.state)) return body.incident;
+    await sleep(intervalMs);
+  }
 }
 
 function printView(view: IncidentView): void {
@@ -125,7 +209,19 @@ function readArg(name: string): string | undefined {
   return process.argv[index + 1];
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-});
+function invokedDirectly(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+  } catch {
+    return import.meta.url === pathToFileURL(entry).href;
+  }
+}
+
+if (invokedDirectly()) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });
+}

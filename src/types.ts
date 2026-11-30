@@ -91,6 +91,8 @@ export interface GateInput {
   files: DiffFile[];
   /** Extra context folded into the CI check reason, such as a GitHub read error. */
   note?: string;
+  /** Commit the diff and CI wait were evaluated against. */
+  headSha?: string;
 }
 
 export interface GateCheck {
@@ -144,6 +146,8 @@ export interface AgentResult {
   branch?: string;
   /** Set when this service chose `branch`. Recorded on the audit agent detail. */
   branchSource?: BranchSource;
+  /** Commit the gates checked. Promotion uses this, not a later branch tip. */
+  gatedSha?: string;
   prUrl?: string;
   repoUrl: string;
   usage?: UsageSnapshot;

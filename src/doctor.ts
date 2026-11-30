@@ -208,13 +208,11 @@ async function checkGitHub(
   }
   const masked = maskSecret(token);
   const base = `/repos/${parsed.owner}/${parsed.repo}`;
+  const repo = await githubGet(fetchImpl, token, base);
+  const repoCheck = repo.ok
+    ? check("github.repo", "PASS", `${slug} is visible`)
+    : check("github.repo", "FAIL", probeHint({ id: "github.repo", path: base, ok: "", what: `repo ${slug}` }, repo.status, repo.error, token));
   const probes: Probe[] = [
-    {
-      id: "github.repo",
-      path: base,
-      ok: `${slug} is visible`,
-      what: `repo ${slug}`,
-    },
     ...DEMO_BRANCHES.map((branch) => ({
       id: `github.branch.${branch}`,
       path: `${base}/branches/${encodeURIComponent(branch)}`,
@@ -235,7 +233,25 @@ async function checkGitHub(
     },
   ];
   const results = await Promise.all(probes.map((probe) => runProbe(fetchImpl, token, probe)));
-  return [check("github", "PASS", `GITHUB_TOKEN is ${masked}.`), ...results];
+  const push = repo.ok
+    ? pushPermission(repo.body)
+    : check(
+        "github.push",
+        "WARN",
+        "Push check skipped: the repo could not be read. That field reflects the account role on the repo, not this token's scope.",
+      );
+  return [check("github", "PASS", `GITHUB_TOKEN is ${masked}.`), repoCheck, push, ...results];
+}
+
+function pushPermission(body: unknown): DoctorCheck {
+  const hint = "That field reflects the account role on the repo, not this token's scope.";
+  const push = body && typeof body === "object"
+    ? (body as { permissions?: { push?: unknown } }).permissions?.push
+    : undefined;
+  if (push === true) {
+    return check("github.push", "PASS", `GitHub reports permissions.push is true. ${hint}`);
+  }
+  return check("github.push", "WARN", `GitHub reports permissions.push is not true. ${hint}`);
 }
 
 interface Probe {
@@ -255,7 +271,7 @@ async function githubGet(
   fetchImpl: typeof fetch,
   token: string,
   path: string,
-): Promise<{ ok: boolean; status: number; error?: string }> {
+): Promise<{ ok: boolean; status: number; error?: string; body?: unknown }> {
   try {
     const response = await fetchImpl(`${GITHUB_API}${path}`, {
       headers: {
@@ -266,7 +282,13 @@ async function githubGet(
       },
       signal: AbortSignal.timeout(NET_TIMEOUT_MS),
     });
-    return { ok: response.ok, status: response.status };
+    let body: unknown;
+    try {
+      body = (await response.json()) as unknown;
+    } catch {
+      body = undefined;
+    }
+    return { ok: response.ok, status: response.status, body };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, status: 0, error: message };
