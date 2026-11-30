@@ -1,6 +1,7 @@
 import type {
   AgentResult,
   AuditRecord,
+  BranchSource,
   Classification,
   GateReport,
   IncidentState,
@@ -125,6 +126,7 @@ function applyAgent(view: IncidentView, agent: Record<string, unknown>): void {
     runIds,
     mode,
     branch: typeof agent.branch === "string" ? agent.branch : view.agent?.branch,
+    branchSource: branchSourceOf(agent.branchSource) ?? view.agent?.branchSource,
     prUrl: typeof agent.prUrl === "string" ? agent.prUrl : view.agent?.prUrl,
     attempts: typeof agent.attempt === "number" ? agent.attempt : runIds.length,
     usage: asUsage(agent.usage) ?? view.agent?.usage,
@@ -141,11 +143,17 @@ export function agentDetail(result: AgentResult, attempt: number): Record<string
     runId: result.runId,
     mode: result.mode,
     branch: result.branch,
+    branchSource: result.branchSource,
     prUrl: result.prUrl,
     attempt,
     usage: result.usage,
     text: result.text,
   };
+}
+
+function branchSourceOf(value: unknown): BranchSource | undefined {
+  if (value === "sdk" || value === "github_scan" || value === "text_verified") return value;
+  return undefined;
 }
 
 export function stateOf(view: IncidentView | undefined, fallback: IncidentState): IncidentState {

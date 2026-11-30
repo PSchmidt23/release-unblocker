@@ -6,6 +6,7 @@ import type { AppConfig } from "./config.js";
 import { classify, emptyEvidence } from "./classifier.js";
 import { buildDiagnosisPrompt, buildFixPrompt, buildShrinkPrompt } from "./prompt.js";
 import { canAskForSmallerDiff, evaluateGates, failedReasons } from "./gates.js";
+import { branchNamesFromText, selectFixBranch, type ScannedBranch } from "./branch.js";
 import { runReleaseAgent } from "./agent.js";
 import type { AgentClient, AgentHooks, AgentRequest } from "./agent-request.js";
 import { summarizeIncident, summaryToMarkdown } from "./summarize.js";
@@ -19,6 +20,7 @@ import {
   isTerminal,
   type AgentResult,
   type AuditRecord,
+  type BranchSource,
   type CiEvidence,
   type Classification,
   type ClassifyInput,
@@ -77,6 +79,7 @@ export function acceptIncident(runtime: Runtime, inbound: InboundIncident): { du
       sha: resolved.sha,
       runId: resolved.runId,
       findingId: resolved.finding?.id,
+      ...(resolved.rerunNonce ? { rerunNonce: resolved.rerunNonce } : {}),
     },
   });
   runtime.idempotency.remember(keys, incidentId);
@@ -195,7 +198,10 @@ export async function runIncident(
     };
 
     let attempt = 1;
-    move("AGENT_RUNNING", { attempt, mode, dryRun: options.dryRun, startingRef, sha: resolved.sha });
+    // Captured before the launch. A cursor/ tip committed after this, and
+    // ahead of the incident branch, is the agent's push when the SDK omits it.
+    const runStartedAt = nowIso();
+    move("AGENT_RUNNING", { attempt, mode, dryRun: options.dryRun, startingRef, sha: resolved.sha, runStartedAt });
     let result = await launch(
       attempt,
       writing ? buildFixPrompt(classifyInput, classification) : buildDiagnosisPrompt(classifyInput, classification),
@@ -218,6 +224,8 @@ export async function runIncident(
     }
 
     let prError: string | undefined;
+    const resolveBranch = (current: AgentResult): Promise<AgentResult> =>
+      resolvePushedBranch(runtime, resolved, classification.policy, current, runStartedAt, emit);
     const align = async (current: AgentResult): Promise<AgentResult> => {
       if (classification.policy !== "open_fix_pr" || current.source !== "sdk") return current;
       const aligned = await alignFixPull(runtime, resolved, current, emit);
@@ -225,6 +233,7 @@ export async function runIncident(
       return aligned.result;
     };
 
+    result = await resolveBranch(result);
     result = await align(result);
     let report = await recordGates(runtime, move, incidentId, resolved, result, baseRequest.workOnCurrentBranch, attempt);
     if (!report.passed && canAskForSmallerDiff(report)) {
@@ -236,6 +245,7 @@ export async function runIncident(
         resumeAgentId: result.agentId,
         startingRef,
         sha: resolved.sha,
+        runStartedAt,
       });
       result = await launch(attempt, buildShrinkPrompt(report), result.agentId);
       if (result.status !== "finished") {
@@ -249,6 +259,7 @@ export async function runIncident(
         });
         return mustView(runtime, incidentId);
       }
+      result = await resolveBranch(result);
       result = await align(result);
       report = await recordGates(runtime, move, incidentId, resolved, result, baseRequest.workOnCurrentBranch, attempt);
     }
@@ -386,6 +397,87 @@ function gateRefs(
       workOnCurrentBranch,
     }),
   };
+}
+
+/**
+ * The SDK branch wins. When `git.branches` is empty (autoCreatePR false),
+ * pick a `cursor/` branch that landed after the run started and is ahead of
+ * the incident branch. A name from the agent's text is used only after GitHub
+ * confirms the branch exists.
+ */
+async function resolvePushedBranch(
+  runtime: Runtime,
+  inbound: InboundIncident,
+  policy: Classification["policy"],
+  result: AgentResult,
+  runStartedAt: string,
+  emit: (text: string) => void,
+): Promise<AgentResult> {
+  if (result.source !== "sdk") return result;
+  if (result.branch) return { ...result, branchSource: "sdk" };
+  if (policy !== "open_fix_pr" || !runtime.github.configured) return result;
+
+  let scanned: ScannedBranch[] = [];
+  try {
+    scanned = await runtime.github.listCursorBranches({
+      repoUrl: inbound.repoUrl,
+      aheadOf: inbound.branch,
+    });
+  } catch (error) {
+    emit(`branch scan failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const choice = selectFixBranch({
+    sdkBranch: result.branch,
+    runStartedAt,
+    incidentBranch: inbound.branch,
+    text: result.text,
+    scanned,
+    verifiedNames: [],
+  });
+  if (choice.branch && choice.source) return withBranch(result, choice.branch, choice.source, emit);
+
+  const names = branchNamesFromText(result.text);
+  const verified: string[] = [];
+  const known = new Set(scanned.map((branch) => branch.name));
+  for (const name of uniqueNames([names.explicit, ...names.mentioned])) {
+    if (!name.startsWith("cursor/")) continue;
+    if (known.has(name)) {
+      verified.push(name);
+      continue;
+    }
+    try {
+      if (await runtime.github.branchExists(inbound.repoUrl, name)) verified.push(name);
+    } catch (error) {
+      emit(`branch check failed for ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  const verifiedChoice = selectFixBranch({
+    runStartedAt,
+    incidentBranch: inbound.branch,
+    text: result.text,
+    scanned,
+    verifiedNames: verified,
+  });
+  if (!verifiedChoice.branch || !verifiedChoice.source) return result;
+  return withBranch(result, verifiedChoice.branch, verifiedChoice.source, emit);
+}
+
+function withBranch(result: AgentResult, branch: string, source: BranchSource, emit: (text: string) => void): AgentResult {
+  if (source !== "sdk") emit(`branch ${branch} via ${source}`);
+  return { ...result, branch, branchSource: source };
+}
+
+function uniqueNames(names: Array<string | undefined>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const name of names) {
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
 }
 
 async function alignFixPull(

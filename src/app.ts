@@ -78,7 +78,9 @@ async function postWebhook(runtime: Runtime, req: IncomingMessage, res: ServerRe
     sendJson(res, 400, { error: "body is not JSON" });
     return;
   }
-  const parsed = parseInbound(json, headerString(req, "x-github-event"));
+  const githubEvent = headerString(req, "x-github-event");
+  const githubDelivery = headerString(req, "x-github-delivery");
+  const parsed = parseInbound(json, githubEvent);
   if (parsed.type === "ignored") {
     sendJson(res, 200, { ignored: true, reason: parsed.reason });
     return;
@@ -87,7 +89,11 @@ async function postWebhook(runtime: Runtime, req: IncomingMessage, res: ServerRe
     sendJson(res, parsed.status, { error: parsed.error });
     return;
   }
-  const inbound = applyDeliveryHeader(parsed.inbound, headerString(req, "x-github-delivery"));
+  const inbound = stripWebhookNonce(
+    applyDeliveryHeader(parsed.inbound, githubDelivery),
+    githubEvent,
+    githubDelivery,
+  );
   const accepted = acceptIncident(runtime, inbound);
   if (accepted.duplicate) {
     const incident = findIncident(runtime.audit.readAll(), accepted.incidentId);
@@ -111,6 +117,17 @@ async function postWebhook(runtime: Runtime, req: IncomingMessage, res: ServerRe
 function applyDeliveryHeader(inbound: InboundIncident, delivery: string | undefined): InboundIncident {
   if (inbound.deliveryId || !delivery) return inbound;
   return { ...inbound, deliveryId: delivery };
+}
+
+/** A real GitHub delivery cannot opt out of idempotency with a demo body field. */
+function stripWebhookNonce(
+  inbound: InboundIncident,
+  githubEvent: string | undefined,
+  githubDelivery: string | undefined,
+): InboundIncident {
+  if (!inbound.rerunNonce) return inbound;
+  if (!githubEvent && !githubDelivery) return inbound;
+  return { ...inbound, rerunNonce: undefined };
 }
 
 function streamEvents(runtime: Runtime, res: ServerResponse, incidentId: string | null): void {

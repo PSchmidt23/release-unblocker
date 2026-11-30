@@ -5,6 +5,9 @@ import type { AuditRecord, InboundIncident } from "./types.js";
  * A delivery, a workflow run, and a finding id are all keys for the same
  * incident. GitHub redelivery uses a new delivery id and the same run id,
  * so a hit on any key is a duplicate.
+ *
+ * `rerunNonce` is demo-only. It namespaces every key so `--rerun` starts a
+ * fresh incident. Real webhook deliveries do not carry the nonce.
  */
 export function dedupeKeys(inbound: InboundIncident): string[] {
   const keys: string[] = [];
@@ -19,7 +22,8 @@ export function dedupeKeys(inbound: InboundIncident): string[] {
   if (keys.length === 0) {
     keys.push(`delivery:unsigned:${randomBytes(6).toString("hex")}`);
   }
-  return keys;
+  if (!inbound.rerunNonce) return keys;
+  return keys.map((key) => `rerun:${inbound.rerunNonce}:${key}`);
 }
 
 export function newIncidentId(): string {

@@ -24,8 +24,10 @@ async function main(): Promise<void> {
   const file = SCENARIOS[scenario as keyof typeof SCENARIOS];
   const fixturePath = fileURLToPath(new URL(`../fixtures/${file}`, import.meta.url));
   const body = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<string, unknown>;
-  if (process.argv.includes("--rerun") && typeof body.deliveryId === "string") {
-    body.deliveryId = `${body.deliveryId}-${Date.now()}`;
+  // Demo-only. Namespaces delivery, run, and finding keys. A real webhook
+  // header never sets this, and the server drops it when one is present.
+  if (process.argv.includes("--rerun")) {
+    body.rerunNonce = `rerun-${Date.now()}`;
   }
   const raw = Buffer.from(JSON.stringify(body));
   const inline = process.argv.includes("--inline");
@@ -53,7 +55,9 @@ async function runInline(raw: Buffer, forceDry: boolean): Promise<IncidentView> 
   }
   const accepted = acceptIncident(runtime, parsed.inbound);
   if (accepted.duplicate) {
-    console.log(`duplicate of ${accepted.incidentId} (delete ${config.auditPath} or pass --rerun)`);
+    console.log(
+      `duplicate of ${accepted.incidentId} (delete ${config.auditPath} or pass --rerun to start a fresh incident)`,
+    );
   }
   return runIncident(runtime, accepted.incidentId, parsed.inbound, {
     dryRun: forceDry || config.dryRunDefault,
@@ -90,7 +94,7 @@ async function postToServer(raw: Buffer, forceDry: boolean): Promise<IncidentVie
     if (!existing.ok || !body.incident) {
       throw new Error(body.error ?? `duplicate ${payload.incidentId} could not be loaded`);
     }
-    console.log(`duplicate of ${payload.incidentId}; no second agent was launched`);
+    console.log(`duplicate of ${payload.incidentId}; no second agent was launched. Pass --rerun to start a fresh incident.`);
     return body.incident;
   }
   throw new Error(payload.error ?? payload.reason ?? `webhook returned ${response.status}`);

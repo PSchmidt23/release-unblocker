@@ -411,7 +411,7 @@ function checkAudit(auditPath: string): DoctorCheck {
       return check(
         "audit",
         "FAIL",
-        `${auditPath} could not be read (${oneLine(message)}). Fix the JSONL or delete it. --rerun or deleting ${auditPath} resets.`,
+        `${auditPath} could not be read (${oneLine(message)}). Fix the JSONL or delete it. --rerun or deleting ${auditPath} starts a fresh incident or clears the log.`,
       );
     }
   }
@@ -420,7 +420,7 @@ function checkAudit(auditPath: string): DoctorCheck {
 
 function auditMessage(dir: string, auditPath: string, incidents: number): string {
   const noun = incidents === 1 ? "incident" : "incidents";
-  return `${dir}/ is writable; ${incidents} ${noun} in ${auditPath}. --rerun or deleting ${auditPath} resets.`;
+  return `${dir}/ is writable; ${incidents} ${noun} in ${auditPath}. --rerun or deleting ${auditPath} starts a fresh incident or clears the log.`;
 }
 
 function modelIds(body: unknown): string[] {
