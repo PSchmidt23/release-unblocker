@@ -233,8 +233,14 @@ async function checkGitHub(
     },
   ];
   const results = await Promise.all(probes.map((probe) => runProbe(fetchImpl, token, probe)));
-  const push = repo.ok ? pushPermission(repo.body) : undefined;
-  return [check("github", "PASS", `GITHUB_TOKEN is ${masked}.`), repoCheck, ...(push ? [push] : []), ...results];
+  const push = repo.ok
+    ? pushPermission(repo.body)
+    : check(
+        "github.push",
+        "WARN",
+        "Push check skipped: the repo could not be read. That field reflects the account role on the repo, not this token's scope.",
+      );
+  return [check("github", "PASS", `GITHUB_TOKEN is ${masked}.`), repoCheck, push, ...results];
 }
 
 function pushPermission(body: unknown): DoctorCheck {

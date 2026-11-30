@@ -510,15 +510,17 @@ describe("gated commit", () => {
         return json({ message: "missing" }, 404);
       },
     });
-    await expect(github.ensureFixPull({
+    const opened = await github.ensureFixPull({
       repoUrl: REPO,
       base: "ci-fail-test",
       head: "cursor/fix",
       title: "fix",
-      body: `Gates checked ${gated}.`,
+      body: "opened",
       toRef: gated,
-    })).rejects.toThrow(/The pull request was left open/);
+    });
     expect(posts).toHaveLength(1);
-    expect((posts[0] as { body?: string }).body).toContain(`Gates checked ${gated}.`);
+    expect(opened.url).toBe("https://github.com/PSchmidt23/demo-commercial-app/pull/8");
+    expect(opened.movedFrom).toBe(gated);
+    expect(opened.headNow).toBe(moved);
   });
 });

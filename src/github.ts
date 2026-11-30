@@ -38,6 +38,9 @@ export interface FixPull {
   number: number;
   base: string;
   action: "created" | "retargeted" | "unchanged";
+  /** Set when the open pull request does not point at the commit the gates checked. */
+  movedFrom?: string;
+  headNow?: string;
 }
 
 /** A `cursor/` branch tip. The caller decides which one the agent pushed. */
@@ -577,18 +580,22 @@ async function finishPull(
 ): Promise<FixPull> {
   if (!expected) return pull;
   const parsed = parsePullNumber(pull.url);
-  if (!parsed) throw new Error(`Not a GitHub pull URL: ${pull.url}`);
-  const response = await get(`/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}`);
-  if (!response.ok) {
-    throw new Error(`GitHub pull read ${response.status}${await errorSuffix(response)}`);
+  if (!parsed) return { ...pull, movedFrom: expected, headNow: "unknown" };
+  let response: Response;
+  try {
+    response = await get(`/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}`);
+  } catch {
+    return { ...pull, movedFrom: expected, headNow: "unknown" };
   }
-  const current = asPull(await response.json());
-  const headSha = current?.headSha ?? "unknown";
-  if (headSha !== expected) {
-    throw new Error(
-      `Pull request ${pull.url} head is ${headSha}, but the gates checked ${expected}. The pull request was left open.`,
-    );
+  if (!response.ok) return { ...pull, movedFrom: expected, headNow: "unknown" };
+  let current: PullRef | undefined;
+  try {
+    current = asPull(await response.json());
+  } catch {
+    return { ...pull, movedFrom: expected, headNow: "unknown" };
   }
+  const headNow = current?.headSha ?? "unknown";
+  if (headNow !== expected) return { ...pull, movedFrom: expected, headNow };
   return pull;
 }
 

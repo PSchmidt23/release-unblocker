@@ -55,6 +55,7 @@ function fakeGithub(input: {
   existing?: string[];
   listError?: Error;
   promoteError?: Error;
+  headNow?: string;
   /** When set, the diff reports this commit. Defaults to GATED. Pass "" to omit it. */
   headSha?: string;
 }): {
@@ -62,12 +63,14 @@ function fakeGithub(input: {
   pulls: FixPullSpec[];
   diffs: Array<{ base: string; head: string }>;
   promotions: Array<{ branch: string; toRef: string }>;
+  bodies: string[];
   listed: number;
   existed: string[];
 } {
   const pulls: FixPullSpec[] = [];
   const diffs: Array<{ base: string; head: string }> = [];
   const promotions: Array<{ branch: string; toRef: string }> = [];
+  const bodies: string[] = [];
   const existed: string[] = [];
   let listed = 0;
   const client: GitHubClient = {
@@ -89,14 +92,18 @@ function fakeGithub(input: {
     },
     async ensureFixPull(spec) {
       pulls.push(spec);
+      const url = spec.existingPrUrl ?? "https://github.com/PSchmidt23/demo-commercial-app/pull/2";
       return {
-        url: spec.existingPrUrl ?? "https://github.com/PSchmidt23/demo-commercial-app/pull/2",
+        url,
         number: 2,
         base: spec.base,
         action: spec.existingPrUrl ? "retargeted" : "created",
+        ...(input.headNow && spec.toRef ? { movedFrom: spec.toRef, headNow: input.headNow } : {}),
       };
     },
-    async updatePullBody() {},
+    async updatePullBody(_prUrl, body) {
+      bodies.push(body);
+    },
     async listCursorBranches() {
       listed += 1;
       if (input.listError) throw input.listError;
@@ -117,6 +124,7 @@ function fakeGithub(input: {
     pulls,
     diffs,
     promotions,
+    bodies,
     existed,
     get listed() {
       return listed;
@@ -243,11 +251,31 @@ describe("fix PR base", () => {
     });
     expect(github.pulls[0]?.existingPrUrl).toBeUndefined();
     expect(github.pulls[0]?.toRef).toBe(GATED);
-    expect(github.pulls[0]?.body).toContain(`Gates checked ${GATED}.`);
+    expect(github.bodies.at(-1)).toContain("## Release Unblocker");
+    expect(github.bodies.at(-1)).toContain(`_Gates checked ${GATED}._`);
     expect(view.state).toBe("PR_OPEN");
     expect(view.agent?.prUrl).toBe("https://github.com/PSchmidt23/demo-commercial-app/pull/2");
     expect(view.stream.some((event) => event.text.includes("base ci-fail-test"))).toBe(true);
     expect(view.timeline.some((step) => step.state === "WAITING_FOR_CI")).toBe(true);
+  });
+
+  it("keeps the pull request link when its head is no longer the gated commit", async () => {
+    const runtime = tempRuntime();
+    const headNow = "c".repeat(40);
+    const github = fakeGithub({ ci: "success", headNow });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-b.json");
+    const url = "https://github.com/PSchmidt23/demo-commercial-app/pull/2";
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, "cursor/fix-quote-rounding"),
+    });
+    expect(view.state).toBe("ESCALATED");
+    expect(view.agent?.prUrl).toBe(url);
+    expect(view.reasons).toContain(
+      `Pull request ${url} head is ${headNow}, but the gates checked ${GATED}. Left open for a human; it is not gated.`,
+    );
+    expect(github.bodies.at(-1)).toContain(`_Gates checked ${GATED}._`);
   });
 
   it("retargets a pull the agent already opened", async () => {

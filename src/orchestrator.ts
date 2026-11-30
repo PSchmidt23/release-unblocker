@@ -533,11 +533,16 @@ async function alignFixPull(
       body: [
         `Fix for \`${inbound.branch}\`${inbound.sha ? ` @ \`${inbound.sha}\`` : ""}.`,
         "Opened by release-unblocker. The base is the failing branch.",
-        `Gates checked ${result.gatedSha}.`,
       ].join("\n\n"),
       existingPrUrl: result.prUrl,
     });
     emit(`PR ${pull.url} base ${pull.base} (${pull.action})`);
+    if (pull.movedFrom && pull.headNow) {
+      return {
+        result: { ...result, prUrl: pull.url },
+        error: `Pull request ${pull.url} head is ${pull.headNow}, but the gates checked ${pull.movedFrom}. Left open for a human; it is not gated.`,
+      };
+    }
     return { result: { ...result, prUrl: pull.url } };
   } catch (error) {
     return { result, error: error instanceof Error ? error.message : String(error) };
@@ -590,7 +595,9 @@ async function attachSummary(
 ): Promise<{ summaryAttached?: boolean; summaryError?: string }> {
   if (!result?.prUrl || result.source !== "sdk" || !runtime.github.configured) return {};
   try {
-    await runtime.github.updatePullBody(result.prUrl, summaryToMarkdown(summary));
+    const markdown = summaryToMarkdown(summary);
+    const body = result.gatedSha ? `${markdown}\n\n_Gates checked ${result.gatedSha}._` : markdown;
+    await runtime.github.updatePullBody(result.prUrl, body);
     return { summaryAttached: true };
   } catch (error) {
     return {

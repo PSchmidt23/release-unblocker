@@ -302,6 +302,29 @@ describe("doctor", () => {
     expect(report.ready).toBe(true);
   });
 
+  it("skips the push check when the repo cannot be read", async () => {
+    const box = await sandbox({
+      CURSOR_API_KEY: CURSOR_KEY,
+      GITHUB_TOKEN: GITHUB_TOKEN,
+      DEMO_REPO_URL: "https://github.com/Acme/Widgets",
+    });
+    const report = await runDoctor({
+      env: box.env,
+      nodeVersion: "22.13.0",
+      cursorMe: async () => undefined,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/health")) return jsonResponse({ ok: false }, 503);
+        if (url === "https://api.github.com/repos/Acme/Widgets") return jsonResponse({}, 404);
+        return jsonResponse({});
+      },
+    });
+    expect(status(report.checks, "github.repo").status).toBe("FAIL");
+    expect(status(report.checks, "github.push").status).toBe("WARN");
+    expect(status(report.checks, "github.push").message).toContain("skipped");
+    expect(status(report.checks, "github.push").message).toContain("account role");
+  });
+
   it("redacts a GitHub client error that echoes the token", async () => {
     const box = await sandbox({ GITHUB_TOKEN: GITHUB_TOKEN });
     const report = await runDoctor({
