@@ -80,7 +80,7 @@
     .state.AUTO_FIXED { background: var(--green-bg); color: var(--green); }
     .state.PR_OPEN { background: var(--blue-bg); color: var(--blue); }
     .state.ESCALATED, .state.FAILED { background: var(--red-bg); color: var(--red); }
-    .state.AGENT_RUNNING, .state.GATES, .state.CLASSIFIED, .state.RECEIVED { background: var(--amber-bg); color: var(--amber); }
+    .state.AGENT_RUNNING, .state.WAITING_FOR_CI, .state.GATES, .state.CLASSIFIED, .state.RECEIVED { background: var(--amber-bg); color: var(--amber); }
     .stepper { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0 20px; }
     .step {
       border: 1px solid var(--line);
@@ -140,7 +140,7 @@
     <section id="detail"></section>
   </main>
   <script>
-    const FLOW = ["RECEIVED", "CLASSIFIED", "AGENT_RUNNING", "GATES"];
+    const FLOW = ["RECEIVED", "CLASSIFIED", "AGENT_RUNNING", "WAITING_FOR_CI", "GATES"];
     const TERMINAL = ["AUTO_FIXED", "PR_OPEN", "ESCALATED", "FAILED"];
     let selectedId = null;
     let renderedId = null;
@@ -206,7 +206,9 @@
         return;
       }
       const reached = new Set(incident.timeline.map((step) => step.state));
-      const steps = FLOW.map((state) => {
+      const showWait = incident.state === "WAITING_FOR_CI" || reached.has("WAITING_FOR_CI");
+      const flow = showWait ? FLOW : FLOW.filter((state) => state !== "WAITING_FOR_CI");
+      const steps = flow.map((state) => {
         const current = incident.state === state;
         const done = reached.has(state);
         return `<span class="step ${current ? "current" : ""} ${done ? "done" : ""}">${esc(state)}</span>`;

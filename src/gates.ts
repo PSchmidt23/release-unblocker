@@ -25,6 +25,10 @@ export function changedLines(files: DiffFile[]): number {
 }
 
 function ciGreen(input: GateInput): GateCheck {
+  const timeout = input.note?.match(/CI did not finish within \d+s/)?.[0];
+  if (input.ci !== "success" && timeout) {
+    return { id: "ci_green", passed: false, reason: timeout };
+  }
   const passed = input.ci === "success";
   const reason = passed
     ? "CI on the agent commit is green."

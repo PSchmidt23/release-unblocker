@@ -41,8 +41,8 @@ async function runInline(raw: Buffer, forceDry: boolean): Promise<IncidentView> 
   const runtime = createRuntime(
     config,
     createGitHubClient(config.githubToken, {
-      pollAttempts: config.ciPollAttempts,
-      pollIntervalMs: config.ciPollIntervalMs,
+      ciWaitIntervalMs: config.ciWaitIntervalMs,
+      ciWaitTimeoutMs: config.ciWaitTimeoutMs,
     }),
     new AuditLog(config.auditPath),
     new EventHub(),

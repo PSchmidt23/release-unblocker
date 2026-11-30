@@ -48,6 +48,9 @@ export function buildAgentCreateOptions(req: AgentRequest): AgentOptions {
         incidentId: req.incidentId,
         category: req.category,
         attempt: String(req.attempt),
+        // startingRef is the branch. The SHA stays here so the run is pinned
+        // to the commit the incident was classified against.
+        ...(req.startingSha ? { sha: req.startingSha } : {}),
       },
     },
   };

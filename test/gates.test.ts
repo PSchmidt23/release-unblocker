@@ -55,6 +55,14 @@ describe("gates", () => {
     const pending = evaluateGates(input({ ci: "pending", note: "still running" }));
     expect(pending.checks.find((check) => check.id === "ci_green")?.reason).toMatch(/pending/);
     expect(pending.checks.find((check) => check.id === "ci_green")?.reason).toMatch(/still running/);
+
+    const timedOut = evaluateGates(input({ ci: "pending", note: "CI did not finish within 300s" }));
+    expect(timedOut.checks.find((check) => check.id === "ci_green")).toEqual({
+      id: "ci_green",
+      passed: false,
+      reason: "CI did not finish within 300s",
+    });
+    expect(canAskForSmallerDiff(timedOut)).toBe(false);
   });
 
   it("rejects deleted tests, removed cases, and added skips", () => {

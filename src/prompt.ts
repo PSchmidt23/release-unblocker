@@ -31,6 +31,9 @@ export function buildFixPrompt(input: ClassifyInput, classification: Classificat
     "6. Do not delete test files, do not remove test cases, and do not add .skip, .only, xit, or xdescribe.",
     "7. Re-run the checks and leave them green.",
     "8. If you cannot reproduce the failure, stop without editing and say so.",
+    classification.policy === "open_fix_pr"
+      ? `9. Push a new branch. Do not open a pull request. The service opens it against ${input.branch}.`
+      : `9. Commit on ${input.branch}. Do not open a pull request.`,
     "",
     "Report the root cause in a few sentences when you finish.",
   ].join("\n");

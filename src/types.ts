@@ -4,6 +4,7 @@ export type IncidentState =
   | "RECEIVED"
   | "CLASSIFIED"
   | "AGENT_RUNNING"
+  | "WAITING_FOR_CI"
   | "GATES"
   | "AUTO_FIXED"
   | "PR_OPEN"

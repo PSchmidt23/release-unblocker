@@ -11,8 +11,10 @@ export interface AppConfig {
   demoRepoUrl: string;
   /** True when live agents must not be launched. */
   dryRunDefault: boolean;
-  ciPollAttempts: number;
-  ciPollIntervalMs: number;
+  /** Pause between CI polls before the gates run. */
+  ciWaitIntervalMs: number;
+  /** Give up on a still-pending fix commit after this long. */
+  ciWaitTimeoutMs: number;
   mockStreamDelayMs: number;
 }
 
@@ -43,8 +45,30 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     demoRepoUrl:
       emptyToUndefined(env.DEMO_REPO_URL) ?? "https://github.com/PSchmidt23/demo-commercial-app",
     dryRunDefault: forceDry || !cursorApiKey,
-    ciPollAttempts: intFrom(env.CI_POLL_ATTEMPTS, 3),
-    ciPollIntervalMs: intFrom(env.CI_POLL_INTERVAL_MS, 4000),
+    ...ciWaitFrom(env),
     mockStreamDelayMs: intFrom(env.MOCK_STREAM_DELAY_MS, 40),
   };
+}
+
+/**
+ * Defaults are demo-friendly: poll every 10s, stop at 5 minutes.
+ * CI_POLL_ATTEMPTS and CI_POLL_INTERVAL_MS still apply when the new names
+ * are unset, so an existing short loop keeps its old budget.
+ */
+function ciWaitFrom(env: NodeJS.ProcessEnv): { ciWaitIntervalMs: number; ciWaitTimeoutMs: number } {
+  const intervalMs = Math.max(
+    0,
+    env.CI_WAIT_INTERVAL_MS !== undefined && env.CI_WAIT_INTERVAL_MS !== ""
+      ? intFrom(env.CI_WAIT_INTERVAL_MS, 10_000)
+      : intFrom(env.CI_POLL_INTERVAL_MS, 10_000),
+  );
+  const timeoutMs = Math.max(
+    0,
+    env.CI_WAIT_TIMEOUT_MS !== undefined && env.CI_WAIT_TIMEOUT_MS !== ""
+      ? intFrom(env.CI_WAIT_TIMEOUT_MS, 300_000)
+      : env.CI_POLL_ATTEMPTS !== undefined && env.CI_POLL_ATTEMPTS !== ""
+        ? intFrom(env.CI_POLL_ATTEMPTS, 3) * intervalMs
+        : 300_000,
+  );
+  return { ciWaitIntervalMs: intervalMs, ciWaitTimeoutMs: timeoutMs };
 }

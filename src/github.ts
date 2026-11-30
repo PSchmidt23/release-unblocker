@@ -3,18 +3,59 @@ import type { CiConclusion, CiEvidence, DiffFile, DiffStatus, FailedJob } from "
 export interface AgentDiff {
   files: DiffFile[];
   ci: CiConclusion;
+  /** Present when the bounded CI wait expires while the commit is still pending. */
+  note?: string;
+}
+
+export interface CiPendingInfo {
+  ref: string;
+  attempt: number;
+  elapsedMs: number;
+}
+
+export interface FixPullSpec {
+  repoUrl: string;
+  /** Incident branch. Never the repository default unless that is the incident. */
+  base: string;
+  /** Branch the agent pushed. */
+  head: string;
+  title: string;
+  body: string;
+  /** When the agent already opened a PR, retarget it instead of creating another. */
+  existingPrUrl?: string;
+}
+
+export interface FixPull {
+  url: string;
+  number: number;
+  base: string;
+  action: "created" | "retargeted" | "unchanged";
 }
 
 export interface GitHubClient {
   readonly configured: boolean;
   fetchEvidence(repoUrl: string, runId: number): Promise<CiEvidence>;
-  loadAgentDiff(input: { repoUrl: string; startingSha: string; branch: string }): Promise<AgentDiff>;
+  loadAgentDiff(input: {
+    repoUrl: string;
+    /** Three-dot base: incident branch, or the starting SHA for an in-place commit. */
+    base: string;
+    /** Agent branch (or the incident branch when the agent committed in place). */
+    head: string;
+    /** When false, sample CI once and do not sleep. Defaults to true. */
+    wait?: boolean;
+    onCiPending?: (info: CiPendingInfo) => void;
+  }): Promise<AgentDiff>;
+  ensureFixPull(spec: FixPullSpec): Promise<FixPull>;
   updatePullBody(prUrl: string, body: string): Promise<void>;
 }
 
-interface GitHubOptions {
-  pollAttempts: number;
-  pollIntervalMs: number;
+export interface GitHubOptions {
+  ciWaitIntervalMs: number;
+  ciWaitTimeoutMs: number;
+  /** Test seam. Production sleeps with setTimeout. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Test seam. Production uses Date.now. A fake clock must advance inside `sleep`. */
+  now?: () => number;
   fetchImpl?: typeof fetch;
 }
 
@@ -106,6 +147,8 @@ function mapCombinedState(state: string | undefined): CiConclusion {
 
 export function createGitHubClient(token: string | undefined, options: GitHubOptions): GitHubClient {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const now = options.now ?? (() => Date.now());
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
@@ -115,6 +158,15 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
 
   async function get(path: string): Promise<Response> {
     return fetchImpl(`${API}${path}`, { headers, signal: AbortSignal.timeout(20_000) });
+  }
+
+  async function send(path: string, method: string, body?: unknown): Promise<Response> {
+    return fetchImpl(`${API}${path}`, {
+      method,
+      headers: { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
   }
 
   return {
@@ -138,27 +190,62 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
       return { failedJobs, logSnippets: snippets.slice(0, 30) };
     },
 
-    async loadAgentDiff({ repoUrl, startingSha, branch }) {
+    async loadAgentDiff({ repoUrl, base, head, wait, onCiPending }) {
       const repo = requireRepo(repoUrl);
-      const comparePath = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(startingSha)}...${encodeURIComponent(branch)}`;
+      const comparePath = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
       const compareResponse = await get(comparePath);
       if (!compareResponse.ok) {
-        throw new Error(`GitHub compare ${compareResponse.status} for ${startingSha}...${branch}`);
+        throw new Error(`GitHub compare ${compareResponse.status} for ${base}...${head}`);
       }
       const files = filesFromCompare(await compareResponse.json());
-      const ci = await pollStatus(get, repo, branch, options.pollAttempts, options.pollIntervalMs);
-      return { files, ci };
+      const ciRef = isCommitSha(head) ? head : await resolveCommitSha(get, repo, head);
+      const ci = await waitForCommitCi({
+        get,
+        repo,
+        ref: ciRef,
+        wait: wait !== false,
+        intervalMs: options.ciWaitIntervalMs,
+        timeoutMs: options.ciWaitTimeoutMs,
+        sleep,
+        now,
+        onCiPending,
+      });
+      return { files, ci: ci.ci, note: ci.note };
+    },
+
+    async ensureFixPull(spec) {
+      const repo = requireRepo(spec.repoUrl);
+      if (spec.head === spec.base) {
+        throw new Error(`Refusing to open a pull request with head and base both ${spec.base}.`);
+      }
+      if (spec.existingPrUrl) {
+        return retargetPull(get, send, spec.existingPrUrl, spec.base);
+      }
+      const existing = await findOpenPull(get, repo, spec.head);
+      if (existing) return retargetPull(get, send, existing.url, spec.base);
+      const created = await send(`/repos/${repo.owner}/${repo.repo}/pulls`, "POST", {
+        title: spec.title.slice(0, 240),
+        head: spec.head,
+        base: spec.base,
+        body: spec.body,
+      });
+      if (created.status === 422) {
+        const again = await findOpenPull(get, repo, spec.head);
+        if (again) return retargetPull(get, send, again.url, spec.base);
+      }
+      if (!created.ok) {
+        throw new Error(`GitHub pull create ${created.status}${await errorSuffix(created)}`);
+      }
+      const pull = asPull(await created.json());
+      if (!pull) throw new Error("GitHub pull create returned no pull URL");
+      if (pull.base !== spec.base) return retargetPull(get, send, pull.url, spec.base);
+      return { ...pull, action: "created" };
     },
 
     async updatePullBody(prUrl, body) {
       const pull = parsePullNumber(prUrl);
       if (!pull) throw new Error(`Not a GitHub pull URL: ${prUrl}`);
-      const response = await fetchImpl(`${API}/repos/${pull.owner}/${pull.repo}/pulls/${pull.number}`, {
-        method: "PATCH",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ body }),
-        signal: AbortSignal.timeout(20_000),
-      });
+      const response = await send(`/repos/${pull.owner}/${pull.repo}/pulls/${pull.number}`, "PATCH", { body });
       if (!response.ok) {
         throw new Error(`GitHub pull update ${response.status}`);
       }
@@ -197,26 +284,187 @@ function parseJobs(value: unknown): Array<FailedJob & { id?: number }> {
   return jobs;
 }
 
-async function pollStatus(
+type CiProbe = CiConclusion | "none";
+
+const FAILURE_CONCLUSIONS = new Set([
+  "failure",
+  "cancelled",
+  "timed_out",
+  "action_required",
+  "startup_failure",
+  "stale",
+]);
+
+function isCommitSha(ref: string): boolean {
+  return /^[0-9a-f]{40}$/i.test(ref);
+}
+
+async function resolveCommitSha(
   get: (path: string) => Promise<Response>,
   repo: { owner: string; repo: string },
   ref: string,
-  attempts: number,
-  intervalMs: number,
-): Promise<CiConclusion> {
-  let latest: CiConclusion = "unknown";
-  for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
-    const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(ref)}/status`);
-    if (response.ok) {
-      const body = (await response.json()) as { state?: string };
-      latest = mapCombinedState(body.state);
-      if (latest === "success" || latest === "failure") return latest;
-    } else {
-      latest = "unknown";
-    }
-    if (attempt < attempts - 1 && intervalMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
-    }
+): Promise<string> {
+  try {
+    const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(ref)}`);
+    if (!response.ok) return ref;
+    const body = (await response.json()) as { sha?: unknown };
+    return typeof body.sha === "string" && body.sha ? body.sha : ref;
+  } catch {
+    return ref;
   }
-  return latest;
+}
+
+/**
+ * Check runs are what GitHub Actions reports. The combined status API stays
+ * pending (often with total_count 0) when a repo has no commit statuses, so
+ * a green check run wins. Empty results stay pending until Actions registers.
+ */
+export function combineCiSignals(checks: CiProbe, status: CiProbe): CiConclusion {
+  if (checks !== "none") return checks;
+  if (status === "success" || status === "failure" || status === "pending" || status === "unknown") return status;
+  return "pending";
+}
+
+export function conclusionFromCheckRuns(payload: unknown): CiProbe {
+  if (!payload || typeof payload !== "object") return "none";
+  const runs = (payload as { check_runs?: unknown }).check_runs;
+  if (!Array.isArray(runs) || runs.length === 0) return "none";
+  let sawSuccess = false;
+  for (const run of runs) {
+    if (!run || typeof run !== "object") return "pending";
+    const row = run as { status?: unknown; conclusion?: unknown };
+    const status = typeof row.status === "string" ? row.status : "";
+    if (status !== "completed") return "pending";
+    const conclusion = typeof row.conclusion === "string" ? row.conclusion : "";
+    if (FAILURE_CONCLUSIONS.has(conclusion)) return "failure";
+    if (conclusion === "success") sawSuccess = true;
+  }
+  return sawSuccess ? "success" : "unknown";
+}
+
+export function conclusionFromCombined(payload: unknown): CiProbe {
+  if (!payload || typeof payload !== "object") return "none";
+  const body = payload as { state?: unknown; total_count?: unknown };
+  if (body.total_count === 0) return "none";
+  const state = typeof body.state === "string" ? body.state : undefined;
+  if (!state || state === "pending") return body.total_count === undefined ? "none" : "pending";
+  return mapCombinedState(state);
+}
+
+async function readCommitCi(
+  get: (path: string) => Promise<Response>,
+  repo: { owner: string; repo: string },
+  ref: string,
+): Promise<CiConclusion> {
+  try {
+    const encoded = encodeURIComponent(ref);
+    const [checksResponse, statusResponse] = await Promise.all([
+      get(`/repos/${repo.owner}/${repo.repo}/commits/${encoded}/check-runs?per_page=100`),
+      get(`/repos/${repo.owner}/${repo.repo}/commits/${encoded}/status`),
+    ]);
+    const checks = checksResponse.ok ? conclusionFromCheckRuns(await checksResponse.json()) : "none";
+    const status = statusResponse.ok ? conclusionFromCombined(await statusResponse.json()) : "none";
+    const combined = combineCiSignals(checks, status);
+    if (combined === "unknown" && !checksResponse.ok && !statusResponse.ok) return "pending";
+    return combined;
+  } catch {
+    return "pending";
+  }
+}
+
+async function waitForCommitCi(input: {
+  get: (path: string) => Promise<Response>;
+  repo: { owner: string; repo: string };
+  ref: string;
+  wait: boolean;
+  intervalMs: number;
+  timeoutMs: number;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+  onCiPending?: (info: CiPendingInfo) => void;
+}): Promise<{ ci: CiConclusion; note?: string }> {
+  const started = input.now();
+  let attempt = 0;
+  for (;;) {
+    attempt += 1;
+    const ci = await readCommitCi(input.get, input.repo, input.ref);
+    const elapsed = input.now() - started;
+    if (ci !== "pending") return { ci };
+    const timedOut = elapsed >= input.timeoutMs;
+    // interval 0 is the test/mock seam: one sample, no sleep.
+    if (!input.wait || input.intervalMs <= 0 || timedOut) {
+      if (input.wait && timedOut) {
+        const seconds = Math.round(input.timeoutMs / 1000);
+        return { ci: "pending", note: `CI did not finish within ${seconds}s` };
+      }
+      return { ci };
+    }
+    input.onCiPending?.({ ref: input.ref, attempt, elapsedMs: elapsed });
+    const delay = Math.min(input.intervalMs, input.timeoutMs - elapsed);
+    await input.sleep(delay);
+  }
+}
+
+interface PullRef {
+  url: string;
+  number: number;
+  base: string;
+}
+
+function asPull(value: unknown): PullRef | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const row = value as { html_url?: unknown; number?: unknown; base?: { ref?: unknown } };
+  if (typeof row.html_url !== "string" || typeof row.number !== "number") return undefined;
+  return {
+    url: row.html_url,
+    number: row.number,
+    base: typeof row.base?.ref === "string" ? row.base.ref : "",
+  };
+}
+
+async function findOpenPull(
+  get: (path: string) => Promise<Response>,
+  repo: { owner: string; repo: string },
+  head: string,
+): Promise<PullRef | undefined> {
+  const response = await get(
+    `/repos/${repo.owner}/${repo.repo}/pulls?state=open&per_page=20&head=${encodeURIComponent(`${repo.owner}:${head}`)}`,
+  );
+  if (!response.ok) return undefined;
+  const body = (await response.json()) as unknown;
+  if (!Array.isArray(body)) return undefined;
+  return body.map(asPull).find((pull): pull is PullRef => Boolean(pull));
+}
+
+async function retargetPull(
+  get: (path: string) => Promise<Response>,
+  send: (path: string, method: string, body?: unknown) => Promise<Response>,
+  prUrl: string,
+  base: string,
+): Promise<FixPull> {
+  const parsed = parsePullNumber(prUrl);
+  if (!parsed) throw new Error(`Not a GitHub pull URL: ${prUrl}`);
+  const path = `/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}`;
+  const currentResponse = await get(path);
+  if (!currentResponse.ok) {
+    throw new Error(`GitHub pull read ${currentResponse.status}`);
+  }
+  const current = asPull(await currentResponse.json());
+  if (!current) throw new Error(`GitHub pull ${parsed.number} returned no URL`);
+  if (current.base === base) return { ...current, action: "unchanged" };
+  const patched = await send(path, "PATCH", { base });
+  if (!patched.ok) {
+    throw new Error(`GitHub pull retarget ${patched.status}${await errorSuffix(patched)}`);
+  }
+  const updated = asPull(await patched.json()) ?? { ...current, base };
+  return { ...updated, action: "retargeted" };
+}
+
+async function errorSuffix(response: Response): Promise<string> {
+  try {
+    const text = (await response.text()).trim();
+    return text ? `: ${text.slice(0, 240)}` : "";
+  } catch {
+    return "";
+  }
 }
