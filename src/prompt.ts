@@ -36,6 +36,7 @@ export function buildFixPrompt(input: ClassifyInput, classification: Classificat
       : `9. Commit on ${input.branch}. Do not open a pull request.`,
     "",
     "Report the root cause in a few sentences when you finish.",
+    "End with the branch you pushed or committed on its own line, exactly: BRANCH: <name>.",
   ].join("\n");
 }
 
@@ -71,5 +72,6 @@ export function buildShrinkPrompt(report: GateReport): string {
     `Make a smaller diff. Stay within ${gatesConfig.maxChangedLines} changed lines and ${gatesConfig.maxChangedFiles} files.`,
     "Do not expand scope. Do not touch protected paths. Do not delete, skip, or focus tests.",
     "Re-run the checks and leave them green.",
+    "End with the branch you pushed or committed on its own line, exactly: BRANCH: <name>.",
   ].join("\n");
 }

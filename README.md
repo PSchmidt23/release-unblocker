@@ -49,7 +49,7 @@ Mock runs skip `WAITING_FOR_CI`: the scripted agent already knows its CI result.
 | Webhook ingestion and signature checks | Reproducing the failure on a VM |
 | Idempotency (delivery id, workflow run id, finding id) | Adding a regression test only if none fails |
 | Classification and the policy decision | The minimal code change |
-| GitHub reads: jobs, logs, compare, check runs, combined status | Re-running lint, typecheck, and test |
+| GitHub reads: jobs, logs, compare, check runs, combined status, `cursor/` branch scan | Re-running lint, typecheck, and test |
 | Opening or retargeting the fix PR (base = the incident branch) | Pushing the fix branch. It does not choose the PR base |
 | Gate evaluation and the audit log | |
 | The optional Grok summary | |
@@ -100,7 +100,7 @@ Differences from a short sketch of that API:
 - `getUsage()` returns `{ usage, cost?, runs }`. Cost is integer cents (`chargedCents`, `rawCostCents`) and can be absent until billing settles. It is not a single dollar figure.
 - `run.stream()` includes a `summary` event in addition to assistant, thinking, tool_call, status, and usage. Tool arguments are not a stable schema; the audit log stores tool name and status only.
 - `tools`, `disallowedTools`, and `systemPrompt` are local agents only. Passing them with `cloud` throws `ConfigurationError`. Diagnosis uses `mode: "plan"`.
-- `Run.git.branches[]` carries `{ repoUrl, branch?, prUrl? }`. There is no commit SHA on the run. In-place gates compare the webhook's `head_sha` with the branch the run reports. Fix-PR gates compare the incident branch with the agent branch.
+- `Run.git.branches[]` carries `{ repoUrl, branch?, prUrl? }`. There is no commit SHA on the run. In-place gates compare the webhook's `head_sha` with the branch the run reports. Fix-PR gates compare the incident branch with the agent branch. `Run.git` and `RunResult.git` are the same payload (`buildResult()` copies `_git`). With `autoCreatePR: false` that list comes back empty. `Agent.get` does not fill the gap: cloud `repos` on `SDKAgentInfo` is `string[]` (URLs only). The API agent's `startingRef` is the branch the run started on, and the public `get()` type does not expose it. When the SDK names no branch, this service lists `cursor/` branches, keeps a tip committed after the run started and ahead of the incident branch, and accepts a `BRANCH: <name>` line from the agent only after GitHub confirms that branch exists. The audit records the source as `sdk`, `github_scan`, or `text_verified`.
 - `CloudAgentOptions` has `autoCreatePR`, `workOnCurrentBranch`, and `repos[].prUrl`. It has no pull-request base or target branch. `autoCreatePR` opens against the repository default branch. This service leaves `autoCreatePR` false and opens or retargets the pull through the GitHub API so the base is the incident branch (`ci-fail-test` for scenario B, not `main`).
 
 `src/agent.ts` returns `AgentOptions` from `buildAgentCreateOptions`, so a wrong field fails `tsc`.
@@ -144,7 +144,7 @@ npm run demo -- --scenario B
 npm run demo -- --scenario C
 ```
 
-The CLI posts the fixture to the server and waits. Run the same scenario again and the response is the original incident: delivery id, run id, and finding id are all dedupe keys. `rm data/audit.jsonl` clears the log. `--rerun` mints a new delivery id so you can watch a second pass without deleting the log.
+The CLI posts the fixture to the server and waits. Run the same scenario again and the response is the original incident: delivery id, workflow run id, and finding id are all dedupe keys. `rm data/audit.jsonl` clears the log. `--rerun` sets a demo-only `rerunNonce` on the fixture body. Every dedupe key is namespaced with that nonce, so the next pass is a new incident even when the run id and finding id stay the same. A real GitHub webhook (`X-GitHub-Event` or `X-GitHub-Delivery`) ignores the field. It is never read from a header.
 
 Offline, without a server:
 
@@ -175,7 +175,7 @@ What real mode still does with those keys:
 
 1. `workflow_run` payloads without an `evidence` block: the server reads failed jobs and log snippets from the Actions API.
 2. The agent is created with `cloud.repos: [{ url, startingRef: head_branch }]`. The failing SHA is stored on the audit record (`CLASSIFIED` / `AGENT_RUNNING`) and in `cloud.metadata.sha`. `auto_fix_branch` sets `workOnCurrentBranch: true`. `open_fix_pr` leaves `autoCreatePR` false. `@cursor/sdk` 1.5.0 cannot name a PR base, and `autoCreatePR` targets the default branch, which made scenario B's PR show a two-line diff against `main` instead of the fix against `ci-fail-test`.
-3. After `run.wait()`, for `open_fix_pr`, the service opens a pull request (or retargets one the agent already opened) with `base` = the incident branch and `head` = the agent branch. The same GitHub token used for reads needs pull-request write.
+3. After `run.wait()`, the fix branch is `git.branches` when the SDK has one. With `autoCreatePR` false that list is often empty, so the service lists `cursor/` branches and keeps a tip committed after the run started and ahead of the incident branch. A `BRANCH: <name>` line is used only if that branch exists. For `open_fix_pr`, the service then opens a pull request (or retargets one the agent already opened) with `base` = the incident branch and `head` = the agent branch. The same GitHub token used for reads needs pull-request write. The audit records which source supplied the branch (`sdk`, `github_scan`, or `text_verified`).
 4. The incident moves to `WAITING_FOR_CI` and polls the fix commit's check runs and combined status until CI is not pending (`CI_WAIT_INTERVAL_MS` default 10 seconds, `CI_WAIT_TIMEOUT_MS` default 5 minutes). Each pending sample is an audit event, so the dashboard stream shows the wait. On timeout, `ci_green` fails with `CI did not finish within Ns`. Gates then compare the agent branch to the incident branch, or `head_sha...branch` when the agent committed in place.
 5. On a passing `open_fix_pr`, the summary is patched onto the PR body. A mock PR url is never patched.
 
@@ -207,7 +207,7 @@ Only a pure size failure is sent back through `Agent.resume`. A protected-path e
 | --- | --- | --- |
 | `CURSOR_API_KEY` | Live mode | Cursor user or service-account key. Team Admin keys are not supported by the SDK. |
 | `CURSOR_MODEL` | No | Default `composer-2.5`. |
-| `GITHUB_TOKEN` | Real gates, log fetch, and fix PRs | Actions jobs, logs, compare, check runs, combined status, PR create/retarget, PR body. Pull-request write is required for `open_fix_pr`. |
+| `GITHUB_TOKEN` | Real gates, log fetch, fix PRs, and branch discovery | Actions jobs, logs, compare, check runs, combined status, `cursor/` branch list, PR create/retarget, PR body. Pull-request write is required for `open_fix_pr`. |
 | `GITHUB_WEBHOOK_SECRET` | No | When set, `POST /webhook` requires `X-Hub-Signature-256`. |
 | `XAI_API_KEY` | No | Grok summary. Unset → template. |
 | `XAI_MODEL` | No | Default `grok-4.7`. |
@@ -236,7 +236,7 @@ These are intentional for a 45-minute walkthrough.
 
 - **Latency and cold starts.** A cloud agent waits on VM provisioning (`status: CREATING`) before it compiles anything. The HTTP handler returns 202 unless `?wait=1`. There is no queue, no deadline, and no cancellation from the dashboard.
 - **Cost caps.** `getUsage()` is recorded and shown. Nothing stops a run that crosses a budget, and cost can arrive after the incident closes.
-- **Idempotency in a database.** The dedupe set is rebuilt from the JSONL file in this process. Two replicas would double-launch. A unique key on delivery id, run id, and finding id belongs in a database.
+- **Idempotency in a database.** The dedupe set is rebuilt from the JSONL file in this process. Two replicas would double-launch. A unique key on delivery id, run id, and finding id belongs in a database. `--rerun` namespaces those keys with a demo-only `rerunNonce` and does not apply to a real GitHub webhook.
 - **Secrets.** The webhook secret is one shared HMAC. There is no SSO, no RBAC, and no audit of who triggered a live run. Do not put this port on the internet as-is. `HOST` defaults to loopback.
 - **Flaky tests.** A green re-run of a flaky suite would look like a fix. The gates only see the agent's commit status, not whether the same failure reproduced first.
 - **Rate limits.** GitHub job-log and compare calls, and Cursor `Agent.create`, are not retried. `CursorSdkError.isRetryable` is the hook for that. CI polling is bounded (`CI_WAIT_TIMEOUT_MS`, default 5 minutes). A run that is still pending at the deadline escalates with `CI did not finish within Ns`.

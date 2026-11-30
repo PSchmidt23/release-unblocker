@@ -27,6 +27,9 @@ export function parseInbound(body: unknown, githubEvent: string | undefined): Pa
 
   const evidence = isRecord(body) ? asEvidence(body.evidence) : undefined;
   const deliveryId = isRecord(body) && typeof body.deliveryId === "string" ? body.deliveryId : undefined;
+  // Demo-only body field. A real GitHub delivery sets X-GitHub-Event, and the
+  // nonce is never taken from a request header.
+  const rerunNonce = githubEvent ? undefined : readRerunNonce(body);
   const payload = isRecord(body) && isRecord(body.payload) ? body.payload : body;
 
   if (isFinding(payload)) {
@@ -37,6 +40,7 @@ export function parseInbound(body: unknown, githubEvent: string | undefined): Pa
       inbound: {
         kind: "security_finding",
         deliveryId,
+        rerunNonce,
         repoUrl: stringField(payload, "repo") ?? stringField(payload, "repoUrl") ?? "",
         branch: stringField(payload, "branch") ?? "main",
         sha: stringField(payload, "sha"),
@@ -76,6 +80,7 @@ export function parseInbound(body: unknown, githubEvent: string | undefined): Pa
     inbound: {
       kind: "workflow_run",
       deliveryId,
+      rerunNonce,
       runId,
       repoUrl,
       repoFullName: fullName,
@@ -103,6 +108,13 @@ function isFinding(body: unknown): body is Record<string, unknown> {
   const hasLocation = typeof body.file === "string" || typeof body.path === "string";
   const hasIdentity = typeof body.rule === "string" || typeof body.cwe === "string" || typeof body.cve === "string";
   return typeof body.id === "string" && hasLocation && hasIdentity;
+}
+
+function readRerunNonce(body: unknown): string | undefined {
+  if (!isRecord(body) || typeof body.rerunNonce !== "string") return undefined;
+  const nonce = body.rerunNonce.trim();
+  if (!/^[A-Za-z0-9._:-]{1,80}$/.test(nonce)) return undefined;
+  return nonce;
 }
 
 function stringField(record: Record<string, unknown>, key: string): string | undefined {

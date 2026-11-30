@@ -7,10 +7,10 @@ import { runMockAgent } from "../src/mock-agent.js";
 import { acceptIncident, promotionCompareBase, runIncident } from "../src/orchestrator.js";
 import { parseInbound } from "../src/webhook.js";
 import { loadConfig } from "../src/config.js";
-import { buildFixPrompt } from "../src/prompt.js";
+import { buildFixPrompt, buildShrinkPrompt } from "../src/prompt.js";
 import { tempRuntime } from "./helpers.js";
 import type { AgentRequest } from "../src/agent-request.js";
-import type { FixPullSpec, GitHubClient } from "../src/github.js";
+import type { CursorBranchTip, FixPullSpec, GitHubClient } from "../src/github.js";
 import type { AgentResult, DiffFile, InboundIncident } from "../src/types.js";
 
 const SHA_B = "e6308e4295e9e1406009341891b7a741111df136";
@@ -23,14 +23,14 @@ function loadInbound(name: string): InboundIncident {
   return parsed.inbound;
 }
 
-function sdkResult(request: AgentRequest, branch: string, prUrl?: string): AgentResult {
+function sdkResult(request: AgentRequest, branch: string | undefined, prUrl?: string, text?: string): AgentResult {
   return {
     source: "sdk",
     agentId: "bc-live",
     runId: "run-1",
     mode: request.mode,
     status: "finished",
-    text: "fixed the rounding",
+    text: text ?? "fixed the rounding",
     branch,
     prUrl,
     repoUrl: request.repoUrl,
@@ -45,15 +45,26 @@ const smallFix: DiffFile = {
   patch: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n",
 };
 
-function fakeGithub(input: { ci: "success" | "pending"; note?: string; signalPending?: boolean }): {
+function fakeGithub(input: {
+  ci: "success" | "pending";
+  note?: string;
+  signalPending?: boolean;
+  configured?: boolean;
+  branches?: CursorBranchTip[];
+  existing?: string[];
+}): {
   client: GitHubClient;
   pulls: FixPullSpec[];
   diffs: Array<{ base: string; head: string }>;
+  listed: number;
+  existed: string[];
 } {
   const pulls: FixPullSpec[] = [];
   const diffs: Array<{ base: string; head: string }> = [];
+  const existed: string[] = [];
+  let listed = 0;
   const client: GitHubClient = {
-    configured: true,
+    configured: input.configured !== false,
     async fetchEvidence() {
       return { failedJobs: [], logSnippets: [] };
     },
@@ -74,8 +85,24 @@ function fakeGithub(input: { ci: "success" | "pending"; note?: string; signalPen
       };
     },
     async updatePullBody() {},
+    async listCursorBranches() {
+      listed += 1;
+      return input.branches ?? [];
+    },
+    async branchExists(_repoUrl, name) {
+      existed.push(name);
+      return (input.existing ?? []).includes(name);
+    },
   };
-  return { client, pulls, diffs };
+  return {
+    client,
+    pulls,
+    diffs,
+    existed,
+    get listed() {
+      return listed;
+    },
+  };
 }
 
 describe("startingRef", () => {
@@ -257,6 +284,111 @@ describe("fix PR base", () => {
     );
     expect(prompt).toContain("Do not open a pull request");
     expect(prompt).toContain("against ci-fail-test");
+    expect(prompt).toContain("BRANCH: <name>");
+    expect(buildShrinkPrompt({ passed: false, checks: [] })).toContain("BRANCH: <name>");
+  });
+});
+
+const FRESH = "2099-01-01T00:00:00.000Z";
+const STALE = "2000-01-01T00:00:00.000Z";
+
+describe("pushed branch when the SDK omits it", () => {
+  it("keeps an SDK branch and does not scan GitHub", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({ ci: "success", branches: [{ name: "cursor/other", committedAt: FRESH, aheadBy: 1 }] });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-b.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, "cursor/from-sdk"),
+    });
+    expect(github.listed).toBe(0);
+    expect(view.agent?.branch).toBe("cursor/from-sdk");
+    expect(view.agent?.branchSource).toBe("sdk");
+    expect(view.state).toBe("PR_OPEN");
+    expect(github.pulls[0]?.head).toBe("cursor/from-sdk");
+  });
+
+  it("uses the cursor branch pushed after the run started", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({
+      ci: "success",
+      branches: [
+        { name: "cursor/old-fix", committedAt: STALE, aheadBy: 4 },
+        { name: "cursor/fix-jpy-discount-conversion-cfa1", committedAt: FRESH, aheadBy: 1 },
+        { name: "cursor/not-ahead", committedAt: FRESH, aheadBy: 0 },
+      ],
+    });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-b.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined, undefined, "fixed it"),
+    });
+    expect(github.listed).toBe(1);
+    expect(view.agent?.branch).toBe("cursor/fix-jpy-discount-conversion-cfa1");
+    expect(view.agent?.branchSource).toBe("github_scan");
+    expect(view.state).toBe("PR_OPEN");
+    expect(github.diffs).toEqual([{ base: "ci-fail-test", head: "cursor/fix-jpy-discount-conversion-cfa1" }]);
+    expect(view.stream.some((event) => event.text === "branch cursor/fix-jpy-discount-conversion-cfa1 via github_scan")).toBe(true);
+    const running = runtime.audit.readAll().find((record) => record.state === "AGENT_RUNNING");
+    expect(running?.detail).toMatchObject({ runStartedAt: expect.any(String) });
+  });
+
+  it("prefers the branch named in the agent text when several cursor branches qualify", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({
+      ci: "success",
+      branches: [
+        { name: "cursor/fix-other", committedAt: FRESH, aheadBy: 1 },
+        { name: "cursor/fix-jpy-discount-conversion-cfa1", committedAt: FRESH, aheadBy: 2 },
+      ],
+    });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-b.json");
+    const text = "Pushed the fix.\n**Branch pushed:** `cursor/fix-jpy-discount-conversion-cfa1`";
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined, undefined, text),
+    });
+    expect(view.agent?.branch).toBe("cursor/fix-jpy-discount-conversion-cfa1");
+    expect(view.agent?.branchSource).toBe("github_scan");
+    expect(github.existed).toEqual([]);
+  });
+
+  it("accepts a BRANCH line only after GitHub confirms the branch", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({
+      ci: "success",
+      branches: [],
+      existing: ["cursor/fix-jpy-discount-conversion-cfa1"],
+    });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-b.json");
+    const text = "The discount now rounds half-up.\nBRANCH: cursor/fix-jpy-discount-conversion-cfa1";
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined, undefined, text),
+    });
+    expect(github.existed).toEqual(["cursor/fix-jpy-discount-conversion-cfa1"]);
+    expect(view.agent?.branch).toBe("cursor/fix-jpy-discount-conversion-cfa1");
+    expect(view.agent?.branchSource).toBe("text_verified");
+    expect(view.state).toBe("PR_OPEN");
+  });
+
+  it("does not trust a branch name that GitHub does not have", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({ ci: "success", branches: [], existing: [] });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-b.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined, undefined, "BRANCH: cursor/fix-missing"),
+    });
+    expect(view.agent?.branch).toBeUndefined();
+    expect(view.state).toBe("ESCALATED");
+    expect(view.reasons).toContain("Agent did not push a fix branch distinct from the incident branch.");
+    expect(github.pulls).toEqual([]);
   });
 });
 

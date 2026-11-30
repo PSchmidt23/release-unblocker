@@ -18,6 +18,12 @@
  *     them with `cloud` throws ConfigurationError. A diagnosis therefore uses
  *     mode: "plan", autoCreatePR: false, and a prompt that forbids edits.
  *     Plan mode is the supported non-writing conversation mode.
+ *   - The pushed branch is only on Run.git / RunResult.git (`git.branches`).
+ *     Those are the same cloud-run payload: buildResult() copies `_git`.
+ *     With autoCreatePR false the array is empty. Agent.get returns repo
+ *     URLs only (SDKAgentInfo.repos is string[]); startingRef on the API
+ *     agent is the branch the run started from, and it is not on the public
+ *     get() type. There is no second SDK field for the pushed branch.
  */
 import type {
   AgentOptions,
@@ -139,14 +145,31 @@ async function runSdkAgent(req: AgentRequest, hooks: AgentHooks, client: AgentCl
     } catch (error) {
       hooks.onStream({ kind: "usage", text: `getUsage unavailable: ${messageOf(error)}` });
     }
-    return mapResult(req, agent.agentId, result, billed);
+    // run.git and result.git are the same payload today. Read both so a
+    // handle that was hydrated without the result copy still counts as the SDK.
+    return mapResult(req, agent.agentId, result, run.git, billed);
   } finally {
     await agent[Symbol.asyncDispose]();
   }
 }
 
-function mapResult(req: AgentRequest, agentId: string, result: RunResult, billed: AgentUsage | undefined): AgentResult {
-  const branch = result.git?.branches[0];
+type RunGit = NonNullable<RunResult["git"]>;
+
+function namedGitBranch(git: RunGit | undefined): RunGit["branches"][number] | undefined {
+  if (!git) return undefined;
+  return git.branches.find((item) => typeof item.branch === "string" && item.branch.length > 0);
+}
+
+function mapResult(
+  req: AgentRequest,
+  agentId: string,
+  result: RunResult,
+  runGit: RunGit | undefined,
+  billed: AgentUsage | undefined,
+): AgentResult {
+  const fromResult = namedGitBranch(result.git);
+  const fromRun = namedGitBranch(runGit);
+  const branch = fromResult ?? fromRun ?? result.git?.branches[0] ?? runGit?.branches[0];
   const usage = billed?.usage ?? result.usage;
   return {
     source: "sdk",

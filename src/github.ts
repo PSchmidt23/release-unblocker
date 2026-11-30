@@ -1,3 +1,4 @@
+import { isBranchName } from "./branch.js";
 import type { CiConclusion, CiEvidence, DiffFile, DiffStatus, FailedJob } from "./types.js";
 
 export interface AgentDiff {
@@ -32,6 +33,15 @@ export interface FixPull {
   action: "created" | "retargeted" | "unchanged";
 }
 
+/** A `cursor/` branch tip. The caller decides which one the agent pushed. */
+export interface CursorBranchTip {
+  name: string;
+  /** ISO-8601 committer date of the tip, author date when committer is missing. */
+  committedAt: string;
+  /** Commits this branch is ahead of `aheadOf`. Zero when the compare failed. */
+  aheadBy: number;
+}
+
 export interface GitHubClient {
   readonly configured: boolean;
   fetchEvidence(repoUrl: string, runId: number): Promise<CiEvidence>;
@@ -47,6 +57,13 @@ export interface GitHubClient {
   }): Promise<AgentDiff>;
   ensureFixPull(spec: FixPullSpec): Promise<FixPull>;
   updatePullBody(prUrl: string, body: string): Promise<void>;
+  /**
+   * `cursor/` branches on the repo, each with its tip date and how far it is
+   * ahead of `aheadOf`. A missing ref list is an empty result. Other errors throw.
+   */
+  listCursorBranches(input: { repoUrl: string; aheadOf: string }): Promise<CursorBranchTip[]>;
+  /** True when GitHub has the branch. A 404 is false. Other errors throw. */
+  branchExists(repoUrl: string, name: string): Promise<boolean>;
 }
 
 export interface GitHubOptions {
@@ -250,7 +267,92 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
         throw new Error(`GitHub pull update ${response.status}`);
       }
     },
+
+    async listCursorBranches({ repoUrl, aheadOf }) {
+      const repo = requireRepo(repoUrl);
+      const response = await get(`/repos/${repo.owner}/${repo.repo}/git/matching-refs/heads/cursor/`);
+      if (response.status === 404) return [];
+      if (!response.ok) {
+        throw new Error(`GitHub refs ${response.status}${await errorSuffix(response)}`);
+      }
+      const refs = cursorRefsFromPayload(await response.json());
+      const tips: CursorBranchTip[] = [];
+      for (const ref of refs) {
+        const committedAt = await readCommitterDate(get, repo, ref.sha);
+        if (!committedAt) continue;
+        const aheadBy = await readAheadBy(get, repo, aheadOf, ref.name);
+        tips.push({ name: ref.name, committedAt, aheadBy });
+      }
+      return tips;
+    },
+
+    async branchExists(repoUrl, name) {
+      if (!isBranchName(name)) return false;
+      const repo = requireRepo(repoUrl);
+      const response = await get(`/repos/${repo.owner}/${repo.repo}/branches/${encodeURIComponent(name)}`);
+      if (response.status === 404) return false;
+      if (!response.ok) {
+        throw new Error(`GitHub branch ${response.status} for ${name}`);
+      }
+      return true;
+    },
   };
+}
+
+function cursorRefsFromPayload(payload: unknown): Array<{ name: string; sha: string }> {
+  if (!Array.isArray(payload)) return [];
+  const refs: Array<{ name: string; sha: string }> = [];
+  for (const item of payload) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as { ref?: unknown; object?: { sha?: unknown; type?: unknown } };
+    if (typeof row.ref !== "string" || !row.ref.startsWith("refs/heads/cursor/")) continue;
+    const name = row.ref.slice("refs/heads/".length);
+    if (!isBranchName(name)) continue;
+    const sha = row.object?.sha;
+    const type = row.object?.type;
+    if (typeof sha !== "string" || sha.length === 0) continue;
+    if (type !== undefined && type !== "commit") continue;
+    refs.push({ name, sha });
+  }
+  return refs;
+}
+
+async function readCommitterDate(
+  get: (path: string) => Promise<Response>,
+  repo: { owner: string; repo: string },
+  sha: string,
+): Promise<string | undefined> {
+  try {
+    const response = await get(`/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(sha)}`);
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as {
+      commit?: { committer?: { date?: unknown }; author?: { date?: unknown } };
+    };
+    const committer = body.commit?.committer?.date;
+    const author = body.commit?.author?.date;
+    if (typeof committer === "string" && committer) return committer;
+    if (typeof author === "string" && author) return author;
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readAheadBy(
+  get: (path: string) => Promise<Response>,
+  repo: { owner: string; repo: string },
+  base: string,
+  head: string,
+): Promise<number> {
+  try {
+    const path = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
+    const response = await get(path);
+    if (!response.ok) return 0;
+    const body = (await response.json()) as { ahead_by?: unknown };
+    return typeof body.ahead_by === "number" && body.ahead_by > 0 ? body.ahead_by : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function requireRepo(repoUrl: string): { owner: string; repo: string } {

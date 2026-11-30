@@ -130,6 +130,9 @@ export interface UsageSnapshot {
   rawCostCents?: number;
 }
 
+/** Where the fix branch name came from. Text is never trusted until GitHub confirms it. */
+export type BranchSource = "sdk" | "github_scan" | "text_verified";
+
 export interface AgentResult {
   source: "sdk" | "mock";
   agentId: string;
@@ -139,6 +142,8 @@ export interface AgentResult {
   text: string;
   error?: string;
   branch?: string;
+  /** Set when this service chose `branch`. Recorded on the audit agent detail. */
+  branchSource?: BranchSource;
   prUrl?: string;
   repoUrl: string;
   usage?: UsageSnapshot;
@@ -159,6 +164,11 @@ export interface InboundIncident {
   workflowName?: string;
   htmlUrl?: string;
   finding?: SecurityFinding;
+  /**
+   * Demo-only. Namespaces every dedupe key so `--rerun` starts a new incident.
+   * Ignored when the request is a real GitHub webhook. Never read from a header.
+   */
+  rerunNonce?: string;
   /** Present when the caller already has the jobs/logs (demo fixtures, tests). */
   evidence?: CiEvidence;
 }
@@ -195,6 +205,7 @@ export interface IncidentView {
     runIds: string[];
     mode: AgentMode;
     branch?: string;
+    branchSource?: BranchSource;
     prUrl?: string;
     attempts: number;
     usage?: UsageSnapshot;

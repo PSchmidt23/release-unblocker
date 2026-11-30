@@ -245,3 +245,69 @@ describe("fix pull base", () => {
     expect(calls.some((call) => call.startsWith("PATCH"))).toBe(false);
   });
 });
+
+describe("cursor branch scan", () => {
+  const TIP = "b".repeat(40);
+  const OLD = "c".repeat(40);
+
+  it("reads cursor tips, committer dates, and how far each branch is ahead", async () => {
+    const { github, calls } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url) => {
+        if (url.includes("/git/matching-refs/heads/cursor/")) {
+          return json([
+            { ref: "refs/heads/cursor/fix-jpy", object: { type: "commit", sha: TIP } },
+            { ref: "refs/heads/cursor/old", object: { type: "commit", sha: OLD } },
+            { ref: "refs/heads/main", object: { type: "commit", sha: TIP } },
+            { ref: "refs/heads/cursor/not-a-commit", object: { type: "tag", sha: TIP } },
+          ]);
+        }
+        if (url.endsWith(`/commits/${TIP}`)) {
+          return json({ sha: TIP, commit: { committer: { date: "2099-01-01T00:00:00Z" }, author: { date: "2000-01-01T00:00:00Z" } } });
+        }
+        if (url.endsWith(`/commits/${OLD}`)) {
+          return json({ sha: OLD, commit: { author: { date: "2001-01-01T00:00:00Z" } } });
+        }
+        if (url.includes("/compare/ci-fail-test...cursor%2Ffix-jpy")) {
+          return json({ status: "ahead", ahead_by: 1, behind_by: 0 });
+        }
+        if (url.includes("/compare/ci-fail-test...cursor%2Fold")) {
+          return json({ status: "identical", ahead_by: 0, behind_by: 0 });
+        }
+        return json({ message: "missing" }, 404);
+      },
+    });
+    const tips = await github.listCursorBranches({ repoUrl: REPO, aheadOf: "ci-fail-test" });
+    expect(tips).toEqual([
+      { name: "cursor/fix-jpy", committedAt: "2099-01-01T00:00:00Z", aheadBy: 1 },
+      { name: "cursor/old", committedAt: "2001-01-01T00:00:00Z", aheadBy: 0 },
+    ]);
+    expect(calls.some((call) => call.includes("/git/matching-refs/heads/cursor/"))).toBe(true);
+  });
+
+  it("treats a missing ref list as no cursor branches", async () => {
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: () => json({ message: "not found" }, 404),
+    });
+    await expect(github.listCursorBranches({ repoUrl: REPO, aheadOf: "ci-fail-test" })).resolves.toEqual([]);
+  });
+
+  it("confirms a branch exists and rejects a name that is not a ref", async () => {
+    const { github, calls } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url) => {
+        if (url.includes("/branches/cursor%2Ffix-jpy")) return json({ name: "cursor/fix-jpy" });
+        return json({ message: "missing" }, 404);
+      },
+    });
+    await expect(github.branchExists(REPO, "cursor/fix-jpy")).resolves.toBe(true);
+    await expect(github.branchExists(REPO, "cursor/missing")).resolves.toBe(false);
+    await expect(github.branchExists(REPO, "cursor/../../etc")).resolves.toBe(false);
+    expect(calls.some((call) => call.includes(".."))).toBe(false);
+    expect(calls.some((call) => call.includes("/branches/cursor%2Ffix-jpy"))).toBe(true);
+  });
+});

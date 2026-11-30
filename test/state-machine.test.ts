@@ -202,6 +202,50 @@ describe("state machine", () => {
     expect(streamed).toEqual({ kind: "tool", text: "shell completed" });
   });
 
+  it("reads the branch from run.git when wait() returns no branches", async () => {
+    const result: RunResult = {
+      id: "run-empty",
+      status: "finished",
+      result: "pushed the fix",
+      git: { branches: [] },
+    };
+    const runGit: NonNullable<RunResult["git"]> = {
+      branches: [{ repoUrl: "https://github.com/PSchmidt23/demo-commercial-app", branch: "cursor/from-run-git" }],
+    };
+    const usage: AgentUsage = {
+      usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2 },
+      runs: [],
+    };
+    const client: AgentClient = {
+      async create() {
+        return fakeAgent("bc-live", result, usage, [], () => {}, runGit);
+      },
+      async resume() {
+        return fakeAgent("bc-live", result, usage, [], () => {}, runGit);
+      },
+    };
+    const request: AgentRequest = {
+      incidentId: "inc_test",
+      dryRun: false,
+      apiKey: "cursor_test",
+      modelId: "composer-2.5",
+      idempotencyKey: "ru:inc_test:1",
+      mode: "agent",
+      repoUrl: "https://github.com/PSchmidt23/demo-commercial-app",
+      startingRef: "ci-fail-test",
+      branchName: "ci-fail-test",
+      autoCreatePR: false,
+      workOnCurrentBranch: false,
+      prompt: "fix",
+      category: "test_failure",
+      attempt: 1,
+      streamDelayMs: 0,
+    };
+    const resolved = await runReleaseAgent(request, { onStream: () => {} }, client);
+    expect(resolved.branch).toBe("cursor/from-run-git");
+    expect(resolved.repoUrl).toBe("https://github.com/PSchmidt23/demo-commercial-app");
+  });
+
   it("keeps a template when Grok is not configured and parses a schema payload", () => {
     const summary = templateSummary({
       state: "ESCALATED",
@@ -229,10 +273,12 @@ function fakeAgent(
   usage: AgentUsage,
   sent: Array<{ idempotencyKey?: string; mode?: string }>,
   onDispose: () => void,
+  runGit?: NonNullable<RunResult["git"]>,
 ): SDKAgent {
   const run = {
     id: result.id,
     agentId,
+    git: runGit,
     status: "finished" as const,
     supports: () => true,
     async *stream(): AsyncGenerator<SDKMessage> {

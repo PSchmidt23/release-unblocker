@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { IdempotencyStore, dedupeKeys } from "../src/idempotency.js";
-import { signGithubBody, verifyGithubSignature } from "../src/webhook.js";
+import { parseInbound, signGithubBody, verifyGithubSignature } from "../src/webhook.js";
 import { createApp } from "../src/app.js";
 import { foldIncidents } from "../src/incidents.js";
 import { tempRuntime } from "./helpers.js";
@@ -52,6 +52,56 @@ describe("idempotency", () => {
       },
     ]);
     expect(rebuilt.find(["run:PSchmidt23/demo-commercial-app:1001"])).toBe("inc_a");
+  });
+
+  it("namespaces every key with a demo rerun nonce and leaves real keys alone", () => {
+    const inbound = {
+      kind: "workflow_run" as const,
+      deliveryId: "d-1",
+      runId: 1001,
+      repoUrl: "https://github.com/PSchmidt23/demo-commercial-app",
+      repoFullName: "PSchmidt23/demo-commercial-app",
+      branch: "ci-fail-test",
+      title: "CI failed",
+    };
+    const plain = dedupeKeys(inbound);
+    const rerun = dedupeKeys({ ...inbound, rerunNonce: "rerun-1" });
+    expect(plain).toEqual([
+      "delivery:d-1",
+      "run:PSchmidt23/demo-commercial-app:1001",
+    ]);
+    expect(rerun).toEqual([
+      "rerun:rerun-1:delivery:d-1",
+      "rerun:rerun-1:run:PSchmidt23/demo-commercial-app:1001",
+    ]);
+    const store = new IdempotencyStore([]);
+    store.remember(plain, "inc_old");
+    expect(store.find(rerun)).toBeUndefined();
+    expect(dedupeKeys({
+      kind: "security_finding",
+      finding: { id: "SAST-1042", title: "audience" },
+      repoUrl: "https://github.com/PSchmidt23/demo-commercial-app",
+      branch: "main",
+      title: "audience",
+      rerunNonce: "rerun-2",
+    })).toEqual(["rerun:rerun-2:finding:SAST-1042"]);
+  });
+
+  it("keeps rerunNonce off a real GitHub event and on the demo body", () => {
+    const body = JSON.parse(fixture("scenario-b.json").toString("utf8")) as Record<string, unknown>;
+    body.rerunNonce = "rerun-9";
+    const demo = parseInbound(body, undefined);
+    const webhook = parseInbound(body, "workflow_run");
+    if (demo.type !== "incident" || webhook.type !== "incident") throw new Error("fixture did not parse");
+    expect(demo.inbound.rerunNonce).toBe("rerun-9");
+    expect(webhook.inbound.rerunNonce).toBeUndefined();
+    expect(dedupeKeys(webhook.inbound).some((key) => key.startsWith("rerun:"))).toBe(false);
+    expect(dedupeKeys(demo.inbound).every((key) => key.startsWith("rerun:rerun-9:"))).toBe(true);
+
+    body.rerunNonce = "not a nonce";
+    const rejected = parseInbound(body, undefined);
+    if (rejected.type !== "incident") throw new Error("fixture did not parse");
+    expect(rejected.inbound.rerunNonce).toBeUndefined();
   });
 
   it("verifies GitHub signatures and rejects a mismatched length", () => {
@@ -122,6 +172,43 @@ describe("idempotency", () => {
     const incidents = foldIncidents(runtime.audit.readAll());
     expect(incidents).toHaveLength(1);
     expect(incidents[0]?.state).toBe("ESCALATED");
+    await open.close();
+  });
+
+  it("starts a fresh incident for a demo nonce and ignores that field on a GitHub delivery", async () => {
+    const open = await listen(tempRuntime());
+    const original = JSON.parse(fixture("scenario-b.json").toString("utf8")) as Record<string, unknown>;
+    const post = (body: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${open.base}/webhook?wait=1`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+
+    const first = (await (await post(original)).json()) as { incidentId: string; duplicate: boolean };
+    expect(first.duplicate).toBe(false);
+
+    const second = (await (await post({ ...original, rerunNonce: "rerun-1" })).json()) as {
+      incidentId: string;
+      duplicate: boolean;
+    };
+    expect(second.duplicate).toBe(false);
+    expect(second.incidentId).not.toBe(first.incidentId);
+
+    const spoofedEvent = (await (await post(
+      { ...original, rerunNonce: "rerun-2" },
+      { "X-GitHub-Event": "workflow_run" },
+    )).json()) as { incidentId: string; duplicate: boolean };
+    expect(spoofedEvent.duplicate).toBe(true);
+    expect(spoofedEvent.incidentId).toBe(first.incidentId);
+
+    const spoofedDelivery = (await (await post(
+      { ...original, rerunNonce: "rerun-3" },
+      { "X-GitHub-Delivery": "another-delivery" },
+    )).json()) as { incidentId: string; duplicate: boolean };
+    expect(spoofedDelivery.duplicate).toBe(true);
+    expect(spoofedDelivery.incidentId).toBe(first.incidentId);
+
     await open.close();
   });
 });
