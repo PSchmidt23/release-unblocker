@@ -229,11 +229,7 @@ export async function runIncident(
       const picked = await resolvePushedBranch(runtime, resolved, classification.policy, current, runStartedAt, emit);
       if (picked.scanError) {
         prError = picked.scanError;
-      } else if (
-        classification.policy === "open_fix_pr" &&
-        picked.result.source === "sdk" &&
-        !picked.result.branch
-      ) {
+      } else if (liveFixWithoutBranch(classification.policy, picked.result)) {
         prError = "Agent did not push a fix branch distinct from the incident branch.";
       }
       return picked.result;
@@ -269,6 +265,7 @@ export async function runIncident(
       report = await recordGates(runtime, move, incidentId, resolved, result, baseRequest.workOnCurrentBranch, attempt);
     }
 
+    // source is the agent runtime. A branch found by the GitHub scan is still a live run.
     if (report.passed && !prError && result.source === "sdk") {
       if (classification.policy === "open_fix_pr") {
         const aligned = await alignFixPull(runtime, resolved, result, emit);
@@ -430,7 +427,11 @@ async function resolvePushedBranch(
 ): Promise<{ result: AgentResult; scanError?: string }> {
   if (result.source !== "sdk") return { result };
   if (result.branch) return { result: { ...result, branchSource: "sdk" } };
-  if (policy !== "open_fix_pr" || !runtime.github.configured) return { result };
+  // Live A and live B both push a cursor/ branch with autoCreatePR off, so the SDK
+  // branch list is empty for both. The scan is the same either way.
+  if ((policy !== "open_fix_pr" && policy !== "auto_fix_branch") || !runtime.github.configured) {
+    return { result };
+  }
 
   let scanned: ScannedBranch[] = [];
   try {
@@ -481,6 +482,11 @@ async function promoteFixBranch(
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+function liveFixWithoutBranch(policy: Classification["policy"], result: AgentResult): boolean {
+  const expectsBranch = policy === "open_fix_pr" || policy === "auto_fix_branch";
+  return expectsBranch && result.source === "sdk" && !result.branch;
 }
 
 function withBranch(result: AgentResult, branch: string, source: BranchSource, emit: (text: string) => void): AgentResult {

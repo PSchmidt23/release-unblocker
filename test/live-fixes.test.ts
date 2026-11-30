@@ -53,6 +53,7 @@ function fakeGithub(input: {
   branches?: CursorBranchTip[];
   existing?: string[];
   listError?: Error;
+  promoteError?: Error;
 }): {
   client: GitHubClient;
   pulls: FixPullSpec[];
@@ -99,6 +100,7 @@ function fakeGithub(input: {
     },
     async promoteBranch(spec) {
       promotions.push({ branch: spec.branch, toRef: spec.toRef });
+      if (input.promoteError) throw input.promoteError;
       return { sha: "f".repeat(40) };
     },
   };
@@ -286,6 +288,71 @@ describe("fix PR base", () => {
     });
     expect(github.promotions).toEqual([]);
     expect(view.state).toBe("ESCALATED");
+  });
+
+  it("fast-forwards a live A branch found by the scan when the SDK list is empty", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({
+      ci: "success",
+      branches: [{ name: "cursor/fix-lint-type", committedAt: FRESH, aheadBy: 1 }],
+    });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-a.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined),
+    });
+    expect(github.listed).toBe(1);
+    expect(view.agent?.branch).toBe("cursor/fix-lint-type");
+    expect(view.agent?.branchSource).toBe("github_scan");
+    expect(view.agent?.source).toBe("sdk");
+    expect(github.promotions).toEqual([{ branch: "ci-fail-lint-type", toRef: "cursor/fix-lint-type" }]);
+    expect(view.state).toBe("AUTO_FIXED");
+  });
+
+  it("escalates live A with a clear reason when the scan has no fresh branch", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({ ci: "success", branches: [] });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-a.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined),
+    });
+    expect(view.state).toBe("ESCALATED");
+    expect(view.reasons).toContain("Agent did not push a fix branch distinct from the incident branch.");
+    expect(github.promotions).toEqual([]);
+  });
+
+  it("escalates live A when the branch scan fails", async () => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({ ci: "success", listError: new Error("GitHub compare 503") });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-a.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, undefined),
+    });
+    expect(view.state).toBe("ESCALATED");
+    expect(view.reasons).toContain("Branch scan failed: GitHub compare 503");
+    expect(view.reasons.join(" ")).not.toContain("did not push a fix branch");
+  });
+
+  it.each([403, 422])("escalates when the fast-forward is refused with %s", async (status) => {
+    const runtime = tempRuntime();
+    const github = fakeGithub({
+      ci: "success",
+      promoteError: new Error(`GitHub fast-forward ${status}`),
+    });
+    runtime.github = github.client;
+    const inbound = loadInbound("scenario-a.json");
+    const view = await runIncident(runtime, acceptIncident(runtime, inbound).incidentId, inbound, {
+      dryRun: false,
+      agent: async (request) => sdkResult(request, "cursor/fix-lint-type"),
+    });
+    expect(view.state).toBe("ESCALATED");
+    expect(view.error).toBeUndefined();
+    expect(view.reasons).toContain(`GitHub fast-forward ${status}`);
   });
 
   it("kept the compare helper for an in-place range", async () => {

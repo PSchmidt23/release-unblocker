@@ -388,4 +388,22 @@ describe("cursor branch scan", () => {
     expect(moved.sha).toBe(sha);
     expect(bodies).toEqual([{ sha, force: false }]);
   });
+
+  it.each([403, 422])("throws when the fast-forward is refused with %s", async (status) => {
+    const sha = "d".repeat(40);
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url, init) => {
+        if (url.includes("/commits/cursor%2Ffix-lint-type")) return json({ sha });
+        if (init?.method === "PATCH") return json({ message: "refused" }, status);
+        return json({ message: "missing" }, 404);
+      },
+    });
+    await expect(github.promoteBranch({
+      repoUrl: REPO,
+      branch: "ci-fail-lint-type",
+      toRef: "cursor/fix-lint-type",
+    })).rejects.toThrow(new RegExp(`GitHub fast-forward ${status}`));
+  });
 });
