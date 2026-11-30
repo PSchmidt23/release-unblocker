@@ -97,7 +97,7 @@ describe("CI wait", () => {
     const diff = await github.loadAgentDiff({ repoUrl: REPO, base: "ci-fail-test", head: "cursor/fix" });
     expect(diff.ci).toBe("success");
     expect(sleeps).toEqual([]);
-    expect(calls.some((call) => call.includes("/compare/ci-fail-test...cursor%2Ffix"))).toBe(true);
+    expect(calls.some((call) => call.includes(`/compare/ci-fail-test...${TIP}`))).toBe(true);
     expect(calls.some((call) => call.includes("/compare/main"))).toBe(false);
     expect(calls.some((call) => call.includes(`/commits/${TIP}/check-runs`))).toBe(true);
   });
@@ -429,11 +429,13 @@ describe("gated commit", () => {
     let branchReads = 0;
     const patches: unknown[] = [];
     const pulls: string[] = [];
+    const compares: string[] = [];
     const { github } = clockedClient({
       intervalMs: 0,
       timeoutMs: 0,
       routes: (url, init) => {
         if (url.includes("/compare/")) {
+          compares.push(url);
           return json({ files: [{ filename: "src/pricing/currency.ts", status: "modified", additions: 1, deletions: 1 }] });
         }
         if (url.includes("/commits/cursor%2Ffix") && !url.includes("check-runs") && !url.includes("/status")) {
@@ -458,6 +460,7 @@ describe("gated commit", () => {
     const diff = await github.loadAgentDiff({ repoUrl: REPO, base: "ci-fail-lint-type", head: "cursor/fix" });
     expect(diff.headSha).toBe(gated);
     expect(branchReads).toBe(1);
+    expect(compares.some((url) => url.includes(`${"ci-fail-lint-type"}...${gated}`))).toBe(true);
     const promoted = await github.promoteBranch({
       repoUrl: REPO,
       branch: "ci-fail-lint-type",
@@ -475,5 +478,47 @@ describe("gated commit", () => {
       toRef: diff.headSha,
     })).rejects.toThrow(new RegExp(`gates checked ${gated}`));
     expect(pulls).toEqual([]);
+  });
+
+  it("leaves a pull request open when its head is no longer the gated commit", async () => {
+    const posts: unknown[] = [];
+    const { github } = clockedClient({
+      intervalMs: 0,
+      timeoutMs: 0,
+      routes: (url, init) => {
+        if (url.includes("/commits/cursor%2Ffix") && !url.includes("check-runs") && !url.includes("/status")) {
+          return json({ sha: gated });
+        }
+        if (url.includes("/pulls?") && (init?.method ?? "GET") === "GET") return json([]);
+        if (url.endsWith("/pulls") && init?.method === "POST") {
+          posts.push(JSON.parse(String(init.body)));
+          return json({
+            html_url: "https://github.com/PSchmidt23/demo-commercial-app/pull/8",
+            number: 8,
+            base: { ref: "ci-fail-test" },
+            head: { sha: gated },
+          });
+        }
+        if (url.endsWith("/pulls/8")) {
+          return json({
+            html_url: "https://github.com/PSchmidt23/demo-commercial-app/pull/8",
+            number: 8,
+            base: { ref: "ci-fail-test" },
+            head: { sha: moved },
+          });
+        }
+        return json({ message: "missing" }, 404);
+      },
+    });
+    await expect(github.ensureFixPull({
+      repoUrl: REPO,
+      base: "ci-fail-test",
+      head: "cursor/fix",
+      title: "fix",
+      body: `Gates checked ${gated}.`,
+      toRef: gated,
+    })).rejects.toThrow(/The pull request was left open/);
+    expect(posts).toHaveLength(1);
+    expect((posts[0] as { body?: string }).body).toContain(`Gates checked ${gated}.`);
   });
 });

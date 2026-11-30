@@ -243,6 +243,7 @@ describe("fix PR base", () => {
     });
     expect(github.pulls[0]?.existingPrUrl).toBeUndefined();
     expect(github.pulls[0]?.toRef).toBe(GATED);
+    expect(github.pulls[0]?.body).toContain(`Gates checked ${GATED}.`);
     expect(view.state).toBe("PR_OPEN");
     expect(view.agent?.prUrl).toBe("https://github.com/PSchmidt23/demo-commercial-app/pull/2");
     expect(view.stream.some((event) => event.text.includes("base ci-fail-test"))).toBe(true);

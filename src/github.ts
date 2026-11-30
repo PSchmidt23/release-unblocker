@@ -225,17 +225,17 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
 
     async loadAgentDiff({ repoUrl, base, head, wait, onCiPending }) {
       const repo = requireRepo(repoUrl);
-      const comparePath = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
+      const headSha = isCommitSha(head) ? head : await resolveCommitSha(get, repo, head);
+      const comparePath = `/repos/${repo.owner}/${repo.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(headSha)}`;
       const compareResponse = await get(comparePath);
       if (!compareResponse.ok) {
-        throw new Error(`GitHub compare ${compareResponse.status} for ${base}...${head}`);
+        throw new Error(`GitHub compare ${compareResponse.status} for ${base}...${headSha}`);
       }
       const files = filesFromCompare(await compareResponse.json());
-      const ciRef = isCommitSha(head) ? head : await resolveCommitSha(get, repo, head);
       const ci = await waitForCommitCi({
         get,
         repo,
-        ref: ciRef,
+        ref: headSha,
         wait: wait !== false,
         intervalMs: options.ciWaitIntervalMs,
         timeoutMs: options.ciWaitTimeoutMs,
@@ -243,7 +243,7 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
         now,
         onCiPending,
       });
-      return { files, ci: ci.ci, note: ci.note, headSha: isCommitSha(ciRef) ? ciRef : undefined };
+      return { files, ci: ci.ci, note: ci.note, headSha };
     },
 
     async ensureFixPull(spec) {
@@ -260,10 +260,10 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
         }
       }
       if (spec.existingPrUrl) {
-        return retargetPull(get, send, spec.existingPrUrl, spec.base);
+        return finishPull(get, await retargetPull(get, send, spec.existingPrUrl, spec.base), spec.toRef);
       }
       const existing = await findOpenPull(get, repo, spec.head);
-      if (existing) return retargetPull(get, send, existing.url, spec.base);
+      if (existing) return finishPull(get, await retargetPull(get, send, existing.url, spec.base), spec.toRef);
       const created = await send(`/repos/${repo.owner}/${repo.repo}/pulls`, "POST", {
         title: spec.title.slice(0, 240),
         head: spec.head,
@@ -272,15 +272,17 @@ export function createGitHubClient(token: string | undefined, options: GitHubOpt
       });
       if (created.status === 422) {
         const again = await findOpenPull(get, repo, spec.head);
-        if (again) return retargetPull(get, send, again.url, spec.base);
+        if (again) return finishPull(get, await retargetPull(get, send, again.url, spec.base), spec.toRef);
       }
       if (!created.ok) {
         throw new Error(`GitHub pull create ${created.status}${await errorSuffix(created)}`);
       }
       const pull = asPull(await created.json());
       if (!pull) throw new Error("GitHub pull create returned no pull URL");
-      if (pull.base !== spec.base) return retargetPull(get, send, pull.url, spec.base);
-      return { ...pull, action: "created" };
+      if (pull.base !== spec.base) {
+        return finishPull(get, await retargetPull(get, send, pull.url, spec.base), spec.toRef);
+      }
+      return finishPull(get, { ...pull, action: "created" }, spec.toRef);
     },
 
     async updatePullBody(prUrl, body) {
@@ -553,17 +555,41 @@ interface PullRef {
   url: string;
   number: number;
   base: string;
+  headSha?: string;
 }
 
 function asPull(value: unknown): PullRef | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const row = value as { html_url?: unknown; number?: unknown; base?: { ref?: unknown } };
+  const row = value as { html_url?: unknown; number?: unknown; base?: { ref?: unknown }; head?: { sha?: unknown } };
   if (typeof row.html_url !== "string" || typeof row.number !== "number") return undefined;
   return {
     url: row.html_url,
     number: row.number,
     base: typeof row.base?.ref === "string" ? row.base.ref : "",
+    headSha: typeof row.head?.sha === "string" ? row.head.sha : undefined,
   };
+}
+
+async function finishPull(
+  get: (path: string) => Promise<Response>,
+  pull: FixPull,
+  expected: string | undefined,
+): Promise<FixPull> {
+  if (!expected) return pull;
+  const parsed = parsePullNumber(pull.url);
+  if (!parsed) throw new Error(`Not a GitHub pull URL: ${pull.url}`);
+  const response = await get(`/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}`);
+  if (!response.ok) {
+    throw new Error(`GitHub pull read ${response.status}${await errorSuffix(response)}`);
+  }
+  const current = asPull(await response.json());
+  const headSha = current?.headSha ?? "unknown";
+  if (headSha !== expected) {
+    throw new Error(
+      `Pull request ${pull.url} head is ${headSha}, but the gates checked ${expected}. The pull request was left open.`,
+    );
+  }
+  return pull;
 }
 
 async function findOpenPull(

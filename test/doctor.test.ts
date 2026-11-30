@@ -223,6 +223,9 @@ describe("doctor", () => {
         const url = String(input);
         calls.push({ url, authorization: new Headers(init?.headers).get("authorization") });
         if (url.endsWith("/health")) return jsonResponse({ ok: false }, 503);
+        if (url === "https://api.github.com/repos/Acme/Widgets") {
+          return jsonResponse({ permissions: { push: true } });
+        }
         return jsonResponse({});
       },
     });
@@ -238,6 +241,9 @@ describe("doctor", () => {
     }
     expect(status(report.checks, "github").message).toContain("…zz9Q");
     expect(status(report.checks, "github.repo").status).toBe("PASS");
+    expect(status(report.checks, "github.push").status).toBe("PASS");
+    expect(status(report.checks, "github.push").message).toContain("account role");
+    expect(status(report.checks, "github.push").message).toContain("not this token's scope");
     expect(status(report.checks, "github.branch.ci-fail-lint-type").status).toBe("PASS");
     expect(status(report.checks, "github.branch.ci-fail-test").status).toBe("PASS");
     expect(status(report.checks, "github.actions").status).toBe("PASS");
@@ -267,6 +273,33 @@ describe("doctor", () => {
     expect(status(report.checks, "github.actions").message).toContain("HTTP 403");
     expect(status(report.checks, "github.branch.ci-fail-lint-type").status).toBe("PASS");
     expect(report.summary).toBe("NOT READY: 2 failures");
+  });
+
+  it("warns when permissions.push is not true and says that is the account role", async () => {
+    const box = await sandbox({
+      CURSOR_API_KEY: CURSOR_KEY,
+      GITHUB_TOKEN: GITHUB_TOKEN,
+      DEMO_REPO_URL: "https://github.com/Acme/Widgets",
+    });
+    const report = await runDoctor({
+      env: box.env,
+      nodeVersion: "22.13.0",
+      cursorMe: async () => undefined,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/health")) return jsonResponse({ ok: false }, 503);
+        if (url === "https://api.github.com/repos/Acme/Widgets") {
+          return jsonResponse({ permissions: { push: false } });
+        }
+        return jsonResponse({});
+      },
+    });
+    const push = status(report.checks, "github.push");
+    expect(push.status).toBe("WARN");
+    expect(push.message).toContain("permissions.push is not true");
+    expect(push.message).toContain("account role");
+    expect(push.message).toContain("not this token's scope");
+    expect(report.ready).toBe(true);
   });
 
   it("redacts a GitHub client error that echoes the token", async () => {
@@ -540,6 +573,9 @@ function githubFetch(statusCode: number): typeof fetch {
   return async (input) => {
     const url = String(input);
     if (url.endsWith("/health")) return jsonResponse({ ok: false }, 503);
+    if (url.startsWith("https://api.github.com/repos/") && url.split("/").length === 6) {
+      return jsonResponse({ permissions: { push: true } }, statusCode);
+    }
     return jsonResponse({}, statusCode);
   };
 }

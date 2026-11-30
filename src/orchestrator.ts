@@ -533,6 +533,7 @@ async function alignFixPull(
       body: [
         `Fix for \`${inbound.branch}\`${inbound.sha ? ` @ \`${inbound.sha}\`` : ""}.`,
         "Opened by release-unblocker. The base is the failing branch.",
+        `Gates checked ${result.gatedSha}.`,
       ].join("\n\n"),
       existingPrUrl: result.prUrl,
     });
