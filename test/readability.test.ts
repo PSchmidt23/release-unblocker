@@ -71,15 +71,16 @@ describe("demo printView", () => {
     const a = run("A");
     expect(a.stderr || a.stdout, a.stderr).not.toMatch(/Error|Cannot find/);
     expect(a.status, a.stderr).toBe(0);
-    expect(a.stdout).toContain("✓ A: fixed on ci-fail-lint-type");
-    expect(a.stdout).toContain("Dashboard: http://127.0.0.1:8787");
+    expect(a.stdout).toContain("✓ A: fixed on ci-fail-lint-type (simulated)");
+    expect(a.stdout).not.toContain("Dashboard:");
     const aReasons = a.stdout.split("\n").filter((line) => line.startsWith("- "));
     expect(aReasons.length).toBeGreaterThan(0);
     for (const line of aReasons) expect(line.length).toBeLessThanOrEqual(122);
 
     const b = run("B");
     expect(b.status, b.stderr).toBe(0);
-    expect(b.stdout).toContain("→ B: PR opened https://github.com/PSchmidt23/demo-commercial-app/pull/481");
+    expect(b.stdout).toContain("→ B: PR #481 (simulated)");
+    expect(b.stdout).not.toContain("https://");
 
     const c = run("C");
     expect(c.status, c.stderr).toBe(0);
@@ -94,9 +95,17 @@ describe("dashboard copy", () => {
   const html = readFileSync(fileURLToPath(new URL("../src/dashboard.html", import.meta.url)), "utf8");
 
   it("follows the screen-share brief", () => {
-    expect(html).toContain("Rehearsal mode: agent is simulated, nothing is pushed.");
+    expect(html).toContain("Rehearsal mode: new runs are simulated, nothing is pushed.");
     expect(html).toContain("Live: real Cursor cloud agent on ");
+    expect(html).toContain("Simulated run");
+    expect(html).toContain("Real run");
+    expect(html).toContain("Received…");
+    expect(html).toContain("Diagnosing…");
     expect(html).toContain("Agent is working…");
+    expect(html).toContain("Waiting for CI on the fix…");
+    expect(html).toContain("Running safety checks…");
+    expect(html).toContain("4 Waiting for CI · simulated");
+    expect(html).toContain("Starting the cloud computer…");
     expect(html).toContain("1 Received");
     expect(html).toContain("2 Diagnosed");
     expect(html).toContain("3 Agent working");
@@ -121,7 +130,7 @@ describe("dashboard copy", () => {
     expect(html).toContain("Fixed on branch");
     expect(html).toContain('font: 17px/1.5');
     expect(html).toContain("font-size: 30px");
-    expect(html).toContain("max-width: 900px");
+    expect(html).toContain("max-width: 1100px");
     expect(html).toContain("max-height: 200px");
     expect(html).toContain("const REFRESH_MS = 300");
     expect(html).toContain('protocol !== "https:"');

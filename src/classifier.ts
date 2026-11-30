@@ -152,9 +152,11 @@ export function detectCategory(input: ClassifyInput): { category: Category; reas
     const where = finding?.path
       ? `${finding.path}${finding.line ? `:${finding.line}` : ""}`
       : "an unknown file";
+    const id = finding?.id ?? "";
+    const label = /^SAST-/i.test(id) ? id : `SAST ${id}`.trim();
     return {
       category: "sast",
-      reason: `SAST ${finding?.id ?? ""} ${finding?.rule ?? ""} (${finding?.cwe ?? "no CWE"}) at ${where || "an unknown file"}. ${finding?.description ?? ""}`.replace(/\s+/g, " ").trim(),
+      reason: `${label} ${finding?.rule ?? ""} (${finding?.cwe ?? "no CWE"}) at ${where || "an unknown file"}. ${finding?.description ?? ""}`.replace(/\s+/g, " ").trim(),
     };
   }
   if (CONFLICT_TEXT.test(blob)) {

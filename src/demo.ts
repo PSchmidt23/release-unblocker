@@ -138,11 +138,15 @@ function printView(view: IncidentView): void {
   };
   const letter = letterOf(view.dedupeKeys);
   const tag = letter ? `${letter}: ` : "";
+  const simulated = view.agent?.source === "mock" ? " (simulated)" : "";
   let headline: string;
-  if (view.state === "AUTO_FIXED") headline = `✓ ${tag}fixed on ${view.branch || "the branch"}`;
+  if (view.state === "AUTO_FIXED") headline = `✓ ${tag}fixed on ${view.branch || "the branch"}${simulated}`;
   else if (view.state === "PR_OPEN") {
     const href = httpsHref(view.agent?.prUrl);
-    headline = `→ ${tag}PR opened${href ? ` ${href}` : ""}`;
+    const number = /\/pull\/(\d+)\/?$/.exec(href)?.[1];
+    if (view.agent?.source === "mock") {
+      headline = number ? `→ ${tag}PR #${number} (simulated)` : `→ ${tag}PR opened (simulated)`;
+    } else headline = `→ ${tag}PR opened${href ? ` ${href}` : ""}`;
   } else if (view.state === "ESCALATED") headline = `! ${tag}sent to a human`;
   else if (view.state === "FAILED") {
     const why = view.error ? `: ${oneLine(view.error)}` : "";
@@ -159,8 +163,10 @@ function printView(view: IncidentView): void {
   const reasons = view.reasons.length > 0 ? view.reasons : (view.classification?.reasons ?? []);
   for (const reason of reasons) lines.push(`- ${oneLine(reason)}`);
   if (view.state !== "FAILED" && view.summary?.recommendedAction) lines.push(oneLine(view.summary.recommendedAction));
-  const base = readArg("server") ?? `http://${process.env.HOST ?? "127.0.0.1"}:${process.env.PORT ?? "8787"}`;
-  lines.push(`Dashboard: ${base.replace(/\/$/, "")}`);
+  if (!process.argv.includes("--inline")) {
+    const base = readArg("server") ?? `http://${process.env.HOST ?? "127.0.0.1"}:${process.env.PORT ?? "8787"}`;
+    lines.push(`Dashboard: ${base.replace(/\/$/, "")}`);
+  }
   console.log(lines.join("\n"));
 }
 

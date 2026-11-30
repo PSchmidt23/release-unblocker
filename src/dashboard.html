@@ -34,10 +34,10 @@
     }
     .mode-strip {
       margin: 0;
-      padding: 12px 32px;
+      padding: 8px 28px;
       font-size: 17px;
       font-weight: 650;
-      line-height: 1.4;
+      line-height: 1.35;
     }
     .mode-strip.mock { background: var(--amber-bg); color: var(--amber); }
     .mode-strip.live { background: var(--green-bg); color: var(--green); }
@@ -46,14 +46,14 @@
       justify-content: space-between;
       gap: 24px;
       align-items: baseline;
-      padding: 22px 32px 16px;
+      padding: 14px 28px 10px;
       border-bottom: 1px solid var(--line);
     }
     h1 { margin: 0; font-size: 30px; font-weight: 650; letter-spacing: -0.03em; }
     .meta-quiet { margin: 0; color: var(--muted); font-size: 13px; text-align: right; }
     main {
       display: grid;
-      grid-template-columns: 360px 1fr;
+      grid-template-columns: 320px 1fr;
       flex: 1;
       min-height: 0;
     }
@@ -92,21 +92,32 @@
     .item.selected.tone-blue { border-left-color: var(--blue); }
     .item.selected.tone-red { border-left-color: var(--red); }
     .item.selected.tone-amber { border-left-color: var(--amber); }
-    #detail { padding: 22px 32px 64px; }
-    .sheet { max-width: 900px; }
+    #detail { padding: 12px 24px 40px; }
+    .sheet { max-width: 1100px; margin: 0 auto; }
     .empty { color: var(--muted); max-width: 46rem; }
     #detail .empty { color: var(--ink); }
     .cmd { margin: 8px 0; }
     .hint { color: var(--muted); font-size: 14px; margin: 14px 4px 4px; }
     .banner {
       border-radius: 14px;
-      padding: 18px 20px;
-      font-size: 26px;
+      padding: 12px 16px;
+      font-size: 24px;
       font-weight: 650;
-      line-height: 1.35;
+      line-height: 1.3;
       letter-spacing: -0.02em;
-      margin: 0 0 16px;
+      margin: 0 0 10px;
       overflow-wrap: anywhere;
+    }
+    .banner-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .banner-text { min-width: 0; }
+    .run-badge {
+      flex: none;
+      font-size: 14px;
+      font-weight: 650;
+      line-height: 1.3;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.7);
     }
     .banner code { font-family: inherit; font-size: 1em; font-weight: 650; }
     .banner.green { background: var(--green-bg); color: var(--green); }
@@ -116,14 +127,14 @@
     .live { margin: 0 0 16px; }
     .live p { margin: 0 0 6px; font-size: 22px; font-weight: 650; line-height: 1.35; }
     .live .note { margin-top: 4px; color: var(--muted); font-size: 15px; font-weight: 400; }
-    .stepper { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 4px 0 18px; }
+    .stepper { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 2px 0 10px; }
     .step {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       border: 1px solid var(--line);
       border-radius: 999px;
-      padding: 6px 12px;
+      padding: 4px 9px;
       font: 14px/1.3 ui-sans-serif, "Segoe UI", sans-serif;
       color: var(--muted);
       background: var(--panel);
@@ -146,33 +157,33 @@
       100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0); }
     }
     h2.incident-title {
-      margin: 4px 0 2px;
-      font-size: 26px;
+      margin: 2px 0 0;
+      font-size: 22px;
       font-weight: 650;
       letter-spacing: -0.02em;
       text-transform: none;
       color: var(--ink);
       line-height: 1.25;
     }
-    .incident-id { margin: 0 0 18px; color: var(--muted); font-size: 11px; }
+    .incident-id { margin: 0 0 8px; color: var(--muted); font-size: 11px; }
     section.card {
       background: var(--panel);
       border: 1px solid var(--line);
       border-radius: 12px;
-      padding: 16px 18px;
-      margin-bottom: 12px;
+      padding: 10px 14px;
+      margin-bottom: 8px;
     }
     section.card h2 {
-      margin: 0 0 10px;
+      margin: 0 0 6px;
       font-size: 14px;
       font-weight: 650;
       letter-spacing: 0.06em;
       text-transform: uppercase;
       color: var(--muted);
     }
-    section.card p { margin: 0 0 10px; }
+    section.card p { margin: 0 0 8px; line-height: 1.4; }
     section.card p:last-child { margin-bottom: 0; }
-    .because { margin-top: 12px; }
+    .because { margin-top: 8px; }
     .row { display: flex; gap: 18px; flex-wrap: wrap; }
     .row div { min-width: 140px; }
     .label { color: var(--muted); font-size: 13px; margin-bottom: 2px; }
@@ -195,6 +206,13 @@
       padding: 10px 0;
       border-top: 1px solid var(--line);
     }
+    .check-item.compact {
+      grid-template-columns: 28px 1fr;
+      align-items: center;
+      gap: 8px;
+      padding: 2px 0;
+    }
+    .check-item.compact .tick { font-size: 20px; }
     .gate-try .check-item:first-of-type { border-top: 0; }
     .tick { font-size: 28px; line-height: 1; font-weight: 700; }
     .tick.pass { color: var(--green); }
@@ -254,7 +272,7 @@
   </style>
 </head>
 <body>
-  <div id="mode" class="mode-strip mock" role="status">Rehearsal mode: agent is simulated, nothing is pushed.</div>
+  <div id="mode" class="mode-strip mock" role="status">Rehearsal mode: new runs are simulated, nothing is pushed.</div>
   <header>
     <h1>Release Unblocker</h1>
     <p id="meta" class="meta-quiet"></p>
@@ -293,6 +311,13 @@
       ESCALATED: "Human",
       FAILED: "Failed",
     };
+    const WORKING = {
+      RECEIVED: "Received…",
+      CLASSIFIED: "Diagnosing…",
+      AGENT_RUNNING: "Agent is working…",
+      WAITING_FOR_CI: "Waiting for CI on the fix…",
+      GATES: "Running safety checks…",
+    };
     const SIDEBAR_OUTCOME = {
       AUTO_FIXED: "Fixed on branch",
       PR_OPEN: "PR opened",
@@ -314,6 +339,7 @@
     const detailsOpen = new Set();
     let selectedId = null;
     let renderedId = null;
+    const knownIds = new Set();
     let refreshTimer = 0;
     let refreshRunning = false;
     let refreshAgain = false;
@@ -426,29 +452,42 @@
       return `touches protected code (${where})`;
     }
 
+    function withBadge(sentence, incident) {
+      const source = incident.agent && incident.agent.source;
+      const badge = source === "mock"
+        ? `<span class="run-badge">Simulated run</span>`
+        : source === "sdk"
+          ? `<span class="run-badge">Real run</span>`
+          : "";
+      return `<div class="banner-row"><div class="banner-text">${sentence}</div>${badge}</div>`;
+    }
+
     function banner(incident) {
       const branch = incident.branch || "the branch";
       if (incident.state === "AUTO_FIXED") {
-        return { tone: "green", html: `Fixed automatically on <code>${esc(branch)}</code>` };
+        return { tone: "green", html: withBadge(`Fixed automatically on <code>${esc(branch)}</code>`, incident) };
       }
       if (incident.state === "PR_OPEN") {
         const href = httpsUrl(incident.agent && incident.agent.prUrl);
         const number = prNumber(href);
         const label = number ? `PR #${esc(number)}` : "PR";
-        return { tone: "blue", html: `Fix ready for review: ${label} into <code>${esc(branch)}</code>` };
+        return { tone: "blue", html: withBadge(`Fix ready for review: ${label} into <code>${esc(branch)}</code>`, incident) };
       }
       if (incident.state === "ESCALATED") {
+        const extra = extraReasons(incident)[0];
         const why = firstGateFailure(incident)
+          || (extra ? String(extra).replace(/\.\s*$/, "") : "")
           || protectedPhrase(incident.classification && incident.classification.protectedPaths)
           || "a human needs to decide";
-        return { tone: "red", html: `Sent to a human: ${esc(why)}` };
+        return { tone: "red", html: withBadge(`Sent to a human: ${esc(why)}`, incident) };
       }
       if (incident.state === "FAILED") {
-        return { tone: "red", html: `Automation error: ${esc(incident.error || "unknown error")}` };
+        return { tone: "red", html: withBadge(`Automation error: ${esc(incident.error || "unknown error")}`, incident) };
       }
+      const label = esc(labelOf(WORKING, incident.state));
       return {
         tone: "amber",
-        html: `Agent is working… <span id="elapsed">${esc(formatElapsed(incident.createdAt))}</span>`,
+        html: withBadge(`${label} <span id="elapsed">${esc(formatElapsed(incident.createdAt))}</span>`, incident),
       };
     }
 
@@ -465,15 +504,22 @@
       if (kind === "skipped") {
         return `<span class="step skipped">${esc(label)} <span class="skip">skipped</span></span>`;
       }
+      if (kind === "simulated") {
+        return `<span class="step skipped">${esc(label)}</span>`;
+      }
       return `<span class="step">${esc(label)}</span>`;
     }
 
     function stepper(incident) {
       const reached = new Set((incident.timeline || []).map((step) => step.state));
       const terminal = TERMINAL.includes(incident.state);
+      const mock = incident.agent && incident.agent.source === "mock";
       const steps = FLOW.map((step) => {
         if (incident.state === step.id) return stepHtml(step.label, "current");
         if (reached.has(step.id)) return stepHtml(step.label, "done");
+        if (terminal && mock && step.id === "WAITING_FOR_CI") {
+          return stepHtml("4 Waiting for CI · simulated", "simulated");
+        }
         if (terminal) return stepHtml(step.label, "skipped");
         return stepHtml(step.label, "");
       });
@@ -490,6 +536,9 @@
       const flat = String(text).replace(/\s+/g, " ").trim();
       const pending = /^WAITING_FOR_CI\s+\S+\s+still pending after (\d+)s$/i.exec(flat);
       if (pending) return `CI still pending after ${pending[1]}s`;
+      if (flat === "CREATING") return "Starting the cloud computer…";
+      if (flat === "RUNNING" || flat.startsWith("RUNNING ")) return "Agent is running";
+      if (flat === "FINISHED") return "Agent finished, checking results…";
       return flat;
     }
 
@@ -527,16 +576,27 @@
     function whatAgentDid(incident) {
       const text = incident.summary && incident.summary.whatTheAgentDid;
       const href = httpsUrl(incident.agent && incident.agent.prUrl);
-      if (!text && !href) return "";
       const number = prNumber(href);
-      const linkText = number ? `PR #${esc(number)}` : esc(href);
-      const simulated = incident.agent && incident.agent.source === "mock" ? " (simulated)" : "";
-      const link = href ? `<p class="pr"><a href="${esc(href)}">${linkText}</a>${simulated}</p>` : "";
+      const simulated = incident.agent && incident.agent.source === "mock";
+      let link = "";
+      if (simulated && number) {
+        link = `<p class="pr"><span>PR #${esc(number)} (simulated)</span></p>`;
+      } else if (href) {
+        const linkText = number ? `PR #${esc(number)}` : esc(href);
+        link = `<p class="pr"><a href="${esc(href)}">${linkText}</a></p>`;
+      }
+      if (!text && !link) return "";
       return `<section class="card">
         <h2>What the agent did</h2>
         ${text ? `<p>${esc(text)}</p>` : ""}
         ${link}
       </section>`;
+    }
+
+    function firstSentence(text) {
+      const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+      const sentence = flat.split(/(?<=\.)\s/)[0];
+      return sentence || flat;
     }
 
     function repeatsTitle(text, title) {
@@ -554,13 +614,9 @@
       if (summary.whatBroke && !repeatsTitle(summary.whatBroke, incident.title)) {
         blocks.push(`<p><strong>What broke.</strong> ${esc(summary.whatBroke)}</p>`);
       }
-      if (
-        summary.likelyCause
-        && summary.likelyCause !== because
-        && summary.likelyCause !== summary.whatTheAgentDid
-        && !repeatsTitle(summary.likelyCause, incident.title)
-      ) {
-        blocks.push(`<p><strong>Likely cause.</strong> ${esc(summary.likelyCause)}</p>`);
+      const cause = summary.likelyCause ? firstSentence(summary.likelyCause) : "";
+      if (cause && cause !== because && cause !== incident.title && cause !== summary.whatTheAgentDid) {
+        blocks.push(`<p><strong>Likely cause.</strong> ${esc(cause)}</p>`);
       }
       if (summary.recommendedAction) {
         blocks.push(`<p><strong>Next.</strong> ${esc(summary.recommendedAction)}</p>`);
@@ -600,8 +656,14 @@
         const checks = (report.checks || []).map((check) => {
           const label = labelOf(GATE_LABEL, check.id);
           const passed = Boolean(check.passed);
+          if (passed) {
+            return `<div class="check-item compact">
+              <span class="tick pass" aria-hidden="true">✓</span>
+              <div class="check-label">${esc(label)}</div>
+            </div>`;
+          }
           return `<div class="check-item">
-            <span class="tick ${passed ? "pass" : "fail"}" aria-hidden="true">${passed ? "✓" : "✗"}</span>
+            <span class="tick fail" aria-hidden="true">✗</span>
             <div>
               <div class="check-label">${esc(label)}</div>
               ${check.reason ? `<div class="check-reason">${esc(check.reason)}</div>` : ""}
@@ -671,7 +733,7 @@
       strip.className = live ? "mode-strip live" : "mode-strip mock";
       strip.textContent = live
         ? `Live: real Cursor cloud agent on ${repoName(meta.repo)}.`
-        : "Rehearsal mode: agent is simulated, nothing is pushed.";
+        : "Rehearsal mode: new runs are simulated, nothing is pushed.";
       document.getElementById("meta").textContent = [
         meta.model ? String(meta.model) : "model unset",
         meta.grok ? `grok ${meta.grokModel}` : "grok off",
@@ -725,9 +787,9 @@
         <p class="incident-id">${esc(incident.id)}</p>
         ${whatFailed(incident)}
         ${whatAgentDid(incident)}
+        ${safetyChecks(incident)}
         ${summaryCard(incident)}
         ${humanReasons(incident)}
-        ${safetyChecks(incident)}
         ${technicalDetails(incident)}
       </div>`;
       const details = root.querySelector("details.tech");
@@ -763,8 +825,13 @@
           ]);
           renderMeta(meta);
           const incidents = data.incidents || [];
-          if (!selectedId && incidents[0]) selectedId = incidents[0].id;
-          if (selectedId && !incidents.some((item) => item.id === selectedId) && incidents[0]) {
+          const arrived = incidents.find((item) => item.id && !knownIds.has(item.id));
+          for (const item of incidents) {
+            if (item.id) knownIds.add(item.id);
+          }
+          if (arrived) selectedId = arrived.id;
+          else if (!selectedId && incidents[0]) selectedId = incidents[0].id;
+          else if (selectedId && !incidents.some((item) => item.id === selectedId) && incidents[0]) {
             selectedId = incidents[0].id;
           }
           renderList(incidents);
