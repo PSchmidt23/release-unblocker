@@ -63,12 +63,32 @@ export function summaryToMarkdown(summary: IncidentSummary): string {
     "",
     `**What the agent did.** ${summary.whatTheAgentDid}`,
     "",
-    `**Gates.** ${summary.gateResults}`,
+    gateSection(summary.gateResults),
     "",
     `**Recommended action.** ${summary.recommendedAction}`,
     "",
     `_Summary source: ${summary.source}${summary.note ? `. ${summary.note}` : ""}._`,
   ].join("\n");
+}
+
+/** Turn "pass: … fail: …" into a short checklist. Prose stays one sentence. */
+function gateSection(gateResults: string): string {
+  const items = gateChecklist(gateResults);
+  if (!items) return `**Safety checks.** ${gateResults}`;
+  return ["**Safety checks.**", "", ...items].join("\n");
+}
+
+function gateChecklist(gateResults: string): string[] | undefined {
+  const parts = gateResults
+    .trim()
+    .split(/\s+(?=(?:pass|fail): )/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length === 0 || !parts.every((part) => /^(?:pass|fail): \S/.test(part))) return undefined;
+  return parts.map((part) => {
+    const passed = part.startsWith("pass:");
+    return `- ${passed ? "✓" : "✗"} ${part.slice(5).trim()}`;
+  });
 }
 
 export function parseSummaryText(text: string): IncidentSummary | undefined {

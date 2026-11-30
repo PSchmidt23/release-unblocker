@@ -56,7 +56,8 @@ describe("classifier", () => {
     expect(result.risk).toBe("high");
     expect(result.policy).toBe("escalate_human");
     expect(result.protectedPaths).toEqual(["src/auth/entra.ts"]);
-    expect(result.reasons.join(" ")).toMatch(/SAST-1042/);
+    expect(result.reasons[0]).toMatch(/^SAST-1042 /);
+    expect(result.reasons.join(" ")).not.toMatch(/SAST SAST/);
     expect(result.reasons.join(" ")).toMatch(/CWE-287/);
   });
 
